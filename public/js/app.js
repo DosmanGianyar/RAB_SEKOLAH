@@ -4366,12 +4366,18 @@ function renderProposalsList(proposals) {
     }
 
     let statusThemeClass = '';
-    if (['MENUNGGU_REVIEW', 'MENUNGGU_PERSETUJUAN_KEPSEK', 'PERLU_REVISI'].includes(p.status)) {
+    if (p.status === 'MENUNGGU_REVIEW') {
       statusThemeClass = 'status-review';
+    } else if (p.status === 'PERLU_REVISI') {
+      statusThemeClass = 'status-revisi';
+    } else if (p.status === 'MENUNGGU_PERSETUJUAN_KEPSEK') {
+      statusThemeClass = 'status-kepsek';
     } else if (p.status === 'DISETUJUI') {
       statusThemeClass = 'status-siap-cair';
-    } else if (['DICAIRKAN', 'MENUNGGU_VERIFIKASI_LPJ'].includes(p.status)) {
+    } else if (p.status === 'DICAIRKAN') {
       statusThemeClass = 'status-dicairkan';
+    } else if (p.status === 'MENUNGGU_VERIFIKASI_LPJ') {
+      statusThemeClass = 'status-verif-lpj';
     } else if (p.status === 'SELESAI') {
       statusThemeClass = 'status-selesai';
     }
