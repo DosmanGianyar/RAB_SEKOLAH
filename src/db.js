@@ -2586,6 +2586,93 @@ function clonePosAnggaranToTahunBaru({ from_tahun, to_tahun, callerUser }) {
   return { success: true, count: srcRows.length, tahun_ajaran_aktif: dst };
 }
 
+function importPosAnggaranFromRows({ rows, defaultTahunAjaran = '2026/2027', callerUser = null }) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw new Error('Data Excel kosong atau format kolom tidak sesuai.');
+  }
+
+  let inserted = 0;
+  let updated = 0;
+
+  const findExisting = db.prepare(`
+    SELECT id FROM pos_anggaran
+    WHERE COALESCE(kode_rekening, '') = ? AND LOWER(TRIM(nama_pos)) = LOWER(TRIM(?)) AND tahun_ajaran = ?
+    LIMIT 1
+  `);
+  const insertStmt = db.prepare(`
+    INSERT INTO pos_anggaran (
+      no_kelompok, kode_kelompok, nama_kelompok, kode_rekening, snp, program_induk, nama_pos,
+      tahun_ajaran, volume, satuan, tarif_harga, pagu_awal, total_terserap, pagu_tercadangkan, keterangan
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)
+  `);
+  const updateStmt = db.prepare(`
+    UPDATE pos_anggaran
+    SET no_kelompok = ?, kode_kelompok = ?, nama_kelompok = ?, snp = ?, program_induk = ?,
+        volume = ?, satuan = ?, tarif_harga = ?, pagu_awal = ?, keterangan = ?
+    WHERE id = ?
+  `);
+
+  const cleanNum = (v) => {
+    if (typeof v === 'number' && !isNaN(v)) return v;
+    const s = String(v || '').replace(/[^\d.,-]/g, '').replace(/\./g, '').replace(',', '.');
+    const n = Number(s);
+    return isNaN(n) ? 0 : n;
+  };
+
+  db.exec('BEGIN');
+  try {
+    for (const raw of rows) {
+      const nama_pos = String(raw.nama_pos || '').trim();
+      if (!nama_pos) continue;
+
+      const no_kelompok = Math.max(1, parseInt(raw.no_kelompok, 10) || 1);
+      const kode_kelompok = String(raw.kode_kelompok || '').trim();
+      const nama_kelompok = String(raw.nama_kelompok || 'Kelompok Umum').trim();
+      const kode_rekening = String(raw.kode_rekening || '').trim();
+      const snp = String(raw.snp || 'Standar Sarana & Prasarana').trim();
+      const program_induk = String(raw.program_induk || nama_kelompok).trim();
+      const tahun_ajaran = String(raw.tahun_ajaran || defaultTahunAjaran || '2026/2027').trim();
+      const volume = Math.max(1, cleanNum(raw.volume) || 1);
+      const satuan = String(raw.satuan || 'Paket').trim();
+      const tarif_harga = Math.max(0, cleanNum(raw.tarif_harga));
+      let pagu_awal = Math.max(0, cleanNum(raw.pagu_awal));
+      if (pagu_awal <= 0 && tarif_harga > 0) {
+        pagu_awal = Math.round(volume * tarif_harga);
+      }
+      const keterangan = String(raw.keterangan || '').trim();
+
+      const existing = findExisting.get(kode_rekening, nama_pos, tahun_ajaran);
+      if (existing) {
+        updateStmt.run(
+          no_kelompok, kode_kelompok, nama_kelompok, snp, program_induk,
+          volume, satuan, tarif_harga, pagu_awal, keterangan, existing.id
+        );
+        updated++;
+      } else {
+        insertStmt.run(
+          no_kelompok, kode_kelompok, nama_kelompok, kode_rekening, snp, program_induk, nama_pos,
+          tahun_ajaran, volume, satuan, tarif_harga, pagu_awal, keterangan
+        );
+        inserted++;
+      }
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  if (callerUser) {
+    logSystemActivity({
+      user_id: callerUser.id,
+      tipe_aksi: 'PAGU',
+      aktivitas: `IMPORT EXCEL PAGU: ${inserted} pos baru ditambahkan, ${updated} pos diperbarui (${defaultTahunAjaran}) oleh ${callerUser.nama_lengkap}.`
+    });
+  }
+
+  return { success: true, inserted, updated, total: inserted + updated };
+}
+
 module.exports = {
   db,
   initDatabase,
@@ -2613,6 +2700,7 @@ module.exports = {
   getBukuKasUmum,
   getAvailableTahunAjaran,
   clonePosAnggaranToTahunBaru,
+  importPosAnggaranFromRows,
   getAllUsers,
   getGuruAccountsList,
   getUserStats,

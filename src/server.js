@@ -18,6 +18,7 @@ const {
   getBukuKasUmum,
   getAvailableTahunAjaran,
   clonePosAnggaranToTahunBaru,
+  importPosAnggaranFromRows,
   db,
   getAllUsers,
   getGuruAccountsList,
@@ -417,6 +418,115 @@ app.get('/api/summary', (req, res) => {
 app.get('/api/pos-anggaran', (req, res) => {
   const list = getPosAnggaranList(req.query.snp, req.query.tahun_ajaran);
   res.json({ success: true, data: list });
+});
+
+// Unduh Template Excel Pagu Anggaran (RKAS)
+app.get('/api/pos-anggaran/template-excel', requireAuth, (req, res) => {
+  try {
+    const tahunAktif = (req.query.tahun_ajaran && req.query.tahun_ajaran !== 'ALL')
+      ? req.query.tahun_ajaran
+      : '2026/2027';
+    const headers = [
+      'No Kelompok',
+      'Kode Kelompok',
+      'Nama Kelompok',
+      'Kode Rekening',
+      'SNP',
+      'Program Induk',
+      'Nama Pos / Uraian Kegiatan',
+      'Tahun Ajaran',
+      'Volume',
+      'Satuan',
+      'Tarif Harga (Rp)',
+      'Pagu Awal (Rp)',
+      'Keterangan'
+    ];
+    const sampleRows = [
+      [1, '01.01', 'Pengembangan Standar Isi', '01.01.01.01', 'Standar Isi', 'Kurikulum Sekolah', 'Penyusunan Dokumen KOSP & Silabus', tahunAktif, 1, 'Paket', 5000000, 5000000, 'Contoh baris 1'],
+      [2, '03.03', 'Kegiatan Kesiswaan & Ekstrakurikuler', '03.03.09.04', 'Standar Proses', 'Kesiswaan', 'Lomba Akademik & Non Akademik Siswa', tahunAktif, 2, 'Kegiatan', 7500000, 15000000, 'Contoh baris 2 (hapus contoh jika tidak dipakai)']
+    ];
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...sampleRows]);
+    ws['!cols'] = [
+      { wch: 12 }, { wch: 14 }, { wch: 30 }, { wch: 16 }, { wch: 24 },
+      { wch: 26 }, { wch: 42 }, { wch: 14 }, { wch: 10 }, { wch: 12 },
+      { wch: 18 }, { wch: 18 }, { wch: 30 }
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Template_Pagu_RKAS');
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename="Template_Pagu_Anggaran_RKAS.xlsx"');
+    res.send(buf);
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Gagal membuat template Excel: ' + err.message });
+  }
+});
+
+// Upload & Import Kas Pagu Anggaran dari File Excel (.xlsx / .xls)
+const uploadExcelMem = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 }
+});
+
+app.post('/api/pos-anggaran/import-excel', requireAuth, uploadExcelMem.single('file_excel'), (req, res) => {
+  try {
+    const ALLOWED_ROLES = ['ANALISIS_SDM', 'KEPALA_SEKOLAH', 'BENDAHARA', 'ADMIN'];
+    if (!ALLOWED_ROLES.includes(req.user.role)) {
+      return res.status(403).json({ success: false, message: 'Akses Ditolak: Anda tidak memiliki izin mengimpor Pagu Anggaran.' });
+    }
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({ success: false, message: 'File Excel belum dipilih.' });
+    }
+
+    const wb = XLSX.read(req.file.buffer, { type: 'buffer' });
+    const sheetName = wb.SheetNames[0];
+    const ws = wb.Sheets[sheetName];
+    const rawObjects = XLSX.utils.sheet_to_json(ws, { defval: '' });
+
+    const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const getCol = (obj, candidates) => {
+      for (const k of Object.keys(obj)) {
+        const nk = norm(k);
+        if (candidates.some(c => nk.includes(c))) return obj[k];
+      }
+      return '';
+    };
+
+    const mappedRows = rawObjects.map(obj => ({
+      no_kelompok: getCol(obj, ['nokelompok']),
+      kode_kelompok: getCol(obj, ['kodekelompok']),
+      nama_kelompok: getCol(obj, ['namakelompok']),
+      kode_rekening: getCol(obj, ['koderekening']),
+      snp: getCol(obj, ['snp', 'standar']),
+      program_induk: getCol(obj, ['programinduk', 'program']),
+      nama_pos: getCol(obj, ['namapos', 'uraiankegiatan', 'uraian']),
+      tahun_ajaran: getCol(obj, ['tahunajaran', 'tahun']),
+      volume: getCol(obj, ['volume', 'vol', 'qty']),
+      satuan: getCol(obj, ['satuan']),
+      tarif_harga: getCol(obj, ['tarifharga', 'hargasatuan', 'tarif']),
+      pagu_awal: getCol(obj, ['paguawal', 'totalpagu', 'jumlahpagu', 'pagu']),
+      keterangan: getCol(obj, ['keterangan', 'catatan'])
+    })).filter(r => String(r.nama_pos || '').trim() !== '');
+
+    const defaultTahun = (req.body.tahun_ajaran && req.body.tahun_ajaran !== 'ALL')
+      ? req.body.tahun_ajaran
+      : '2026/2027';
+
+    const result = importPosAnggaranFromRows({
+      rows: mappedRows,
+      defaultTahunAjaran: defaultTahun,
+      callerUser: req.user
+    });
+
+    res.json({
+      success: true,
+      ...result,
+      message: `Berhasil mengimpor ${result.total} pos anggaran (${result.inserted} baru, ${result.updated} diperbarui).`
+    });
+  } catch (err) {
+    res.status(400).json({ success: false, message: 'Gagal mengimpor Excel: ' + err.message });
+  }
 });
 
 // Pos Anggaran Detail

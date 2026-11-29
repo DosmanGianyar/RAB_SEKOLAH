@@ -585,6 +585,12 @@
             <i class="ti ti-plus" style="font-size: 1rem;"></i>
             Ajukan RAB Baru
           </button>
+          <a href="/api/pos-anggaran/template-excel" class="btn btn-outline-secondary btn-sm" id="btnDownloadTemplatePagu" style="display: none;" title="Unduh template Excel (.xlsx) untuk pengisian Pagu Anggaran">
+            <i class="ti ti-file-download"></i> Template Excel
+          </a>
+          <button type="button" class="btn btn-outline-success btn-sm" id="btnUploadPaguExcel" onclick="openModalImportPaguExcel()" style="display: none;" title="Unggah &amp; impor kas pagu anggaran dari file Excel">
+            <i class="ti ti-file-upload"></i> Upload Pagu Excel
+          </button>
           <button class="btn btn-secondary btn-sm" id="btnAddPos" style="display: none;">
             <i class="ti ti-folder-plus" style="font-size: 1rem;"></i>
             Tambah Pos
@@ -2902,6 +2908,42 @@
           <button type="button" class="btn btn-secondary btn-sm" onclick="closeModalTahunAjaran()">Batal</button>
           <button type="submit" class="btn btn-primary btn-sm" id="btnSubmitTahunBaru">
             <i class="ti ti-check"></i> Buka Tahun Anggaran Baru
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 8: Upload & Import Kas Pagu Anggaran dari Excel -->
+  <div class="modal-overlay" id="modalImportPaguExcel" data-static-backdrop="true">
+    <div class="modal-box" style="max-width: 520px; width: 95%;">
+      <div class="modal-header">
+        <div class="modal-title"><i class="ti ti-file-spreadsheet" style="color: #059669; margin-right: 6px;"></i> Upload Kas Pagu dari Excel</div>
+        <button type="button" class="btn btn-secondary btn-icon-only btn-sm" onclick="closeModalImportPaguExcel()">✕</button>
+      </div>
+      <form onsubmit="submitImportPaguExcel(event)">
+        <div class="modal-body">
+          <div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:10px 12px; font-size:0.8rem; color:#166534; margin-bottom:12px;">
+            Gunakan template resmi agar kolom otomatis terbaca. Jika <strong>Kode Rekening + Nama Pos + Tahun Ajaran</strong> sudah ada, nominal pagu akan diperbarui; jika belum ada, pos baru akan ditambahkan.
+          </div>
+          <div style="margin-bottom:12px;">
+            <a href="/api/pos-anggaran/template-excel" class="btn btn-outline-primary btn-xs">
+              <i class="ti ti-download"></i> Unduh Template Excel (.xlsx)
+            </a>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Tahun Ajaran Default (jika kolom Tahun di Excel kosong)</label>
+            <input type="text" class="form-input" id="inputImportPaguTahun" value="2026/2027" placeholder="Cth: 2026/2027" required>
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label">Pilih File Excel (.xlsx / .xls) *</label>
+            <input type="file" class="form-input" id="inputImportPaguFile" accept=".xlsx,.xls" required>
+          </div>
+        </div>
+        <div class="modal-footer" style="display:flex; justify-content:flex-end; gap:8px;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="closeModalImportPaguExcel()">Batal</button>
+          <button type="submit" class="btn btn-primary btn-sm" id="btnSubmitImportPagu">
+            <i class="ti ti-upload"></i> Proses &amp; Impor Pagu
           </button>
         </div>
       </form>

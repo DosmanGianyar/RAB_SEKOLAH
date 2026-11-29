@@ -855,6 +855,11 @@ function updateRolePermissionsUI(user) {
   if (btnSyncRkas) {
     btnSyncRkas.style.display = canManagePagu ? 'inline-flex' : 'none';
   }
+  const canImportPagu = user && ['ANALISIS_SDM', 'KEPALA_SEKOLAH', 'BENDAHARA', 'ADMIN'].includes(user.role);
+  const btnTmplPagu = document.getElementById('btnDownloadTemplatePagu');
+  if (btnTmplPagu) btnTmplPagu.style.display = canImportPagu ? 'inline-flex' : 'none';
+  const btnUpPagu = document.getElementById('btnUploadPaguExcel');
+  if (btnUpPagu) btnUpPagu.style.display = canImportPagu ? 'inline-flex' : 'none';
 
   // Hak Akses Manajemen Akun Guru & Kontrol Sandi (Khusus Analisis SDM & Kepsek & Admin)
   const canManageGuru = user && ['ANALISIS_SDM', 'KEPALA_SEKOLAH', 'ADMIN'].includes(user.role);
@@ -7801,3 +7806,63 @@ function downloadAdminBackupDb() {
   window.location.href = '/api/admin/backup-db';
 }
 window.downloadAdminBackupDb = downloadAdminBackupDb;
+
+function openModalImportPaguExcel() {
+  const inpTahun = document.getElementById('inputImportPaguTahun');
+  if (inpTahun && activeGlobalTahunAjaran && activeGlobalTahunAjaran !== 'ALL') {
+    inpTahun.value = activeGlobalTahunAjaran;
+  }
+  const inpFile = document.getElementById('inputImportPaguFile');
+  if (inpFile) inpFile.value = '';
+  const modal = document.getElementById('modalImportPaguExcel');
+  if (modal) modal.classList.add('active');
+}
+window.openModalImportPaguExcel = openModalImportPaguExcel;
+
+function closeModalImportPaguExcel() {
+  const modal = document.getElementById('modalImportPaguExcel');
+  if (modal) modal.classList.remove('active');
+}
+window.closeModalImportPaguExcel = closeModalImportPaguExcel;
+
+async function submitImportPaguExcel(event) {
+  event.preventDefault();
+  const fileInput = document.getElementById('inputImportPaguFile');
+  const tahunVal = (document.getElementById('inputImportPaguTahun')?.value || '2026/2027').trim();
+  const file = fileInput?.files?.[0];
+  if (!file) {
+    alert('Harap pilih file Excel (.xlsx / .xls) terlebih dahulu.');
+    return;
+  }
+
+  const btn = document.getElementById('btnSubmitImportPagu');
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="ti ti-loader spin-icon"></i> Mengimpor...';
+  }
+
+  try {
+    const fd = new FormData();
+    fd.append('file_excel', file);
+    fd.append('tahun_ajaran', tahunVal);
+    const res = await fetch('/api/pos-anggaran/import-excel', { method: 'POST', body: fd });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.message || 'Gagal mengimpor Excel.');
+    if (typeof showNotification === 'function') {
+      showNotification(`✓ ${data.message}`);
+    } else {
+      alert(data.message);
+    }
+    closeModalImportPaguExcel();
+    await loadTahunAjaranOptions();
+    await Promise.all([loadSummaryStats(), loadPosAnggaran()]);
+  } catch (err) {
+    alert(err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="ti ti-upload"></i> Proses &amp; Impor Pagu';
+    }
+  }
+}
+window.submitImportPaguExcel = submitImportPaguExcel;
