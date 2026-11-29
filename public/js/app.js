@@ -1015,7 +1015,12 @@ function openModalTambahGuru() {
   const form = document.getElementById('formTambahGuru');
   if (form) form.reset();
   const inputPass = document.getElementById('inputGuruPassword');
-  if (inputPass) inputPass.value = 'Dosman2026';
+  if (inputPass) {
+    inputPass.value = 'Dosman2026';
+    inputPass.type = 'text';
+    const icon = inputPass.parentElement ? inputPass.parentElement.querySelector('.btn-toggle-password i') : null;
+    if (icon) icon.className = 'ti ti-eye-off';
+  }
   const modal = document.getElementById('modalTambahGuru');
   if (modal) modal.classList.add('active');
 }
@@ -1029,9 +1034,27 @@ window.closeModalTambahGuru = closeModalTambahGuru;
 
 function isiPasswordDefaultGuru() {
   const inputPass = document.getElementById('inputGuruPassword');
-  if (inputPass) inputPass.value = 'Dosman2026';
+  if (inputPass) {
+    inputPass.value = 'Dosman2026';
+    inputPass.type = 'text';
+  }
 }
 window.isiPasswordDefaultGuru = isiPasswordDefaultGuru;
+
+function generateRandomGuruPassword() {
+  const digits = Math.floor(1000 + Math.random() * 9000);
+  const syms = ['#', '@', '!'];
+  const sym = syms[Math.floor(Math.random() * syms.length)];
+  const pass = `Dosman${sym}${digits}`;
+  const inputPass = document.getElementById('inputGuruPassword');
+  if (inputPass) {
+    inputPass.value = pass;
+    inputPass.type = 'text';
+    const icon = inputPass.parentElement ? inputPass.parentElement.querySelector('.btn-toggle-password i') : null;
+    if (icon) icon.className = 'ti ti-eye-off';
+  }
+}
+window.generateRandomGuruPassword = generateRandomGuruPassword;
 
 async function handleSimpanGuruBaru(e) {
   if (e) e.preventDefault();
@@ -1063,28 +1086,35 @@ async function handleSimpanGuruBaru(e) {
     if (data.success) {
       closeModalTambahGuru();
       loadGuruStats();
+      const credsText = `Akun si-DD SMAN 1 Gianyar\nNama: ${data.user.nama_lengkap}\nUsername/Email: ${data.user.email}\nKata Sandi: ${password}`;
 
       if (typeof Swal !== 'undefined') {
         Swal.fire({
           icon: 'success',
           title: 'Akun Guru Berhasil Didaftarkan!',
           html: `
-            <div style="text-align: left; background: #f8fafc; padding: 14px; border-radius: 8px; border: 1.5px solid #e2e8f0; font-size: 0.85rem; line-height: 1.6;">
+            <div style="text-align: left; background: #f8fafc; padding: 14px; border-radius: 8px; border: 1.5px solid #cbd5e1; font-size: 0.85rem; line-height: 1.65;">
               <div style="margin-bottom: 5px;"><strong>Nama Lengkap:</strong> ${escapeHtml(data.user.nama_lengkap)}</div>
               <div style="margin-bottom: 5px;"><strong>Unit / Mapel:</strong> ${escapeHtml(data.user.unit_bagian)}</div>
               ${data.user.nip ? `<div style="margin-bottom: 5px;"><strong>NIP:</strong> ${escapeHtml(data.user.nip)}</div>` : ''}
-              <div style="margin-bottom: 5px;"><strong>Email (Username Login):</strong> <code style="background:#e0f2fe; color:#0369a1; padding:2px 6px; border-radius:4px;">${escapeHtml(data.user.email)}</code></div>
-              <div><strong>Kata Sandi Login:</strong> <code style="background:#ecfdf5; color:#047857; padding:2px 6px; border-radius:4px; font-weight:bold;">${escapeHtml(password)}</code></div>
+              <div style="margin-bottom: 5px;"><strong>Username / Email Login:</strong> <code style="background:#e0f2fe; color:#0369a1; padding:2px 7px; border-radius:4px; font-weight:700;">${escapeHtml(data.user.email)}</code></div>
+              <div><strong>Kata Sandi ${password === 'Dosman2026' ? '(Default)' : ''}:</strong> <code style="background:#ecfdf5; color:#047857; padding:2px 7px; border-radius:4px; font-weight:800; font-size:0.95rem;">${escapeHtml(password)}</code></div>
             </div>
             <p style="font-size: 0.78rem; color: #64748b; margin-top: 10px;">
-              Akun telah aktif. Bagikan email dan kata sandi di atas kepada guru bersangkutan. Guru dapat mengubah kata sandi mereka secara mandiri setelah login.
+              ${password === 'Dosman2026'
+                ? 'Akun aktif dengan kata sandi default <strong>Dosman2026</strong>. Guru akan diarahkan mengganti sandi saat login pertama.'
+                : 'Akun telah aktif. Bagikan username dan kata sandi di atas kepada guru bersangkutan.'}
             </p>
           `,
-          confirmButtonText: 'Selesai &amp; Salin Informasi',
+          confirmButtonText: '<i class="ti ti-copy"></i> Salin Info &amp; Selesai',
           confirmButtonColor: '#059669'
+        }).then(() => {
+          navigator.clipboard?.writeText(credsText).then(() => {
+            showNotification('Username & kata sandi guru berhasil disalin ke clipboard.');
+          }).catch(() => {});
         });
       } else {
-        alert(data.message);
+        alert(`${data.message}\nUsername: ${data.user.email}\nPassword: ${password}`);
       }
     } else {
       if (typeof Swal !== 'undefined') {

@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="/libs/tabler/css/tabler.min.css">
   <link rel="stylesheet" href="/libs/tabler-icons/tabler-icons.min.css">
   <link rel="stylesheet" href="/libs/summernote/summernote-lite.min.css">
-  <link rel="stylesheet" href="/css/style.css?v=3.0.9">
+  <link rel="stylesheet" href="/css/style.css?v=3.0.10">
 </head>
 <body>
 
@@ -2562,28 +2562,42 @@
           </div>
 
           <div class="form-group">
-            <label class="form-label">Email Guru (Digunakan untuk Login) *</label>
-            <input type="email" class="form-input" id="inputGuruEmail" placeholder="nama.guru@sekolah.sch.id" required>
+            <label class="form-label">Email atau Username Login Guru *</label>
+            <input type="text" class="form-input" id="inputGuruEmail" placeholder="Cth: guru6 atau nama.guru@sekolah.sch.id" required>
             <div style="font-size: 0.72rem; color: var(--text-muted); margin-top: 3px;">
-              Email ini akan digunakan sebagai username saat masuk ke aplikasi.
+              Email/username ini digunakan guru saat masuk ke aplikasi.
+            </div>
+          </div>
+
+          <div style="background: #ecfdf5; border: 1.5px solid #a7f3d0; border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; font-size: 0.78rem; color: #065f46;">
+            <div style="font-weight: 800; display: flex; align-items: center; gap: 6px;">
+              <i class="ti ti-key"></i> Kata Sandi Default Akun Baru: <code style="background: #ffffff; border: 1px solid #6ee7b7; padding: 2px 8px; border-radius: 5px; font-size: 0.85rem; color: #047857;">Dosman2026</code>
+            </div>
+            <div style="margin-top: 3px; color: #047857;">
+              Sandi langsung ditampilkan agar Kepsek / Analis SDM mudah mencatat &amp; membagikan ke guru (wajib diganti guru saat login pertama).
             </div>
           </div>
 
           <div class="form-group">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px;">
               <label class="form-label" style="margin-bottom: 0;">Kata Sandi Login</label>
-              <button type="button" class="btn btn-link btn-sm" style="font-size: 0.75rem; padding: 0; color: #059669; text-decoration: underline;" onclick="isiPasswordDefaultGuru()">
-                Gunakan Default (Dosman2026)
-              </button>
+              <div style="display: flex; gap: 10px; align-items: center;">
+                <button type="button" class="btn btn-link btn-sm" style="font-size: 0.75rem; padding: 0; color: #059669; text-decoration: underline;" onclick="isiPasswordDefaultGuru()">
+                  Default (Dosman2026)
+                </button>
+                <button type="button" class="btn btn-link btn-sm" style="font-size: 0.75rem; padding: 0; color: #2563eb; text-decoration: underline;" onclick="generateRandomGuruPassword()">
+                  Acak Sandi Kuat
+                </button>
+              </div>
             </div>
             <div class="password-input-wrap">
-              <input type="password" class="form-input" id="inputGuruPassword" value="Dosman2026" placeholder="Dosman2026">
-              <button type="button" class="btn-toggle-password" onclick="togglePasswordInput('inputGuruPassword')">
-                <i class="ti ti-eye"></i>
+              <input type="text" class="form-input" id="inputGuruPassword" value="Dosman2026" placeholder="Dosman2026" autocomplete="off">
+              <button type="button" class="btn-toggle-password" onclick="togglePasswordInput('inputGuruPassword')" title="Sembunyikan/Tampilkan kata sandi">
+                <i class="ti ti-eye-off"></i>
               </button>
             </div>
             <div style="font-size: 0.72rem; color: var(--text-muted); margin-top: 3px;">
-              Bisa langsung diisi sandi khusus atau gunakan default <code>Dosman2026</code>. Guru dapat menggantinya sendiri nanti.
+              Biarkan default <code>Dosman2026</code> atau klik <strong>Acak Sandi Kuat</strong> / isi sandi khusus minimal 8 karakter.
             </div>
           </div>
         </div>
@@ -3003,6 +3017,6 @@
   <script src="/libs/chartjs/chart.umd.min.js"></script>
   <script src="/libs/summernote/jquery.min.js"></script>
   <script src="/libs/summernote/summernote-lite.min.js"></script>
-  <script src="/js/app.js?v=3.0.9"></script>
+  <script src="/js/app.js?v=3.0.10"></script>
 </body>
 </html>

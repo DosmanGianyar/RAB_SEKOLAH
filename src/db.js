@@ -1366,7 +1366,7 @@ function createGuruUser({ nama_lengkap, nip, email, password, unit_bagian }, cal
     throw new Error('Kata sandi awal guru minimal 8 karakter.');
   }
   const finalPass = customPassProvided ? password.trim() : 'Dosman2026';
-  const mustChange = customPassProvided ? 0 : 1;
+  const mustChange = (!customPassProvided || finalPass === 'Dosman2026') ? 1 : 0;
   const cleanUnit = (unit_bagian && unit_bagian.trim()) ? unit_bagian.trim() : 'Guru Mata Pelajaran';
 
   const stmt = db.prepare(`
