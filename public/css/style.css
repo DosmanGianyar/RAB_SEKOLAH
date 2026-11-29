@@ -166,7 +166,7 @@ body {
 /* Container */
 .container {
   width: 100%;
-  max-width: 1080px !important;
+  max-width: 1320px !important;
   margin: 0 auto;
   padding: 0 16px;
   position: relative;
@@ -7036,5 +7036,39 @@ body > .aksi-dd-menu { z-index: 2147483000; }
     max-width: 980px;
     margin-left: auto;
     margin-right: auto;
+  }
+
+  /* Tampilkan seluruh tabel secara utuh di layar desktop/laptop tanpa geser samping */
+  .table-scroll-hint-bar {
+    display: none !important;
+  }
+
+  .rkas-table,
+  #tableLpj,
+  .lpj-fixed-table,
+  #tableAuditLogs,
+  .rab-excel-table {
+    min-width: 0 !important;
+    width: 100% !important;
+  }
+
+  .rkas-table-card .table-responsive,
+  .draggable-table-container,
+  .lpj-fixed-wrap {
+    cursor: default !important;
+  }
+
+  #tableAuditLogs thead th {
+    padding: 12px 12px !important;
+    font-size: 0.75rem !important;
+  }
+
+  #tableAuditLogs tbody td {
+    padding: 12px 12px !important;
+  }
+
+  .lpj-fixed-table th,
+  .lpj-fixed-table td {
+    padding: 10px 7px;
   }
 }
