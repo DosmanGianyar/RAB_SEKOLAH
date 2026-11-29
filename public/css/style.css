@@ -6800,3 +6800,9 @@ body > .aksi-dd-menu { z-index: 2147483000; }
     -webkit-backdrop-filter: none !important;
   }
 }
+
+@media (max-width: 768px) {
+  #bkuSummaryGrid {
+    grid-template-columns: repeat(2, 1fr) !important;
+  }
+}

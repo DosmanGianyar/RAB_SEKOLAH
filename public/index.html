@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="/libs/tabler/css/tabler.min.css">
   <link rel="stylesheet" href="/libs/tabler-icons/tabler-icons.min.css">
   <link rel="stylesheet" href="/libs/summernote/summernote-lite.min.css">
-  <link rel="stylesheet" href="/css/style.css?v=3.0.3">
+  <link rel="stylesheet" href="/css/style.css?v=3.0.4">
 </head>
 <body>
 
@@ -249,7 +249,10 @@
           </p>
           <div class="home-hero-meta">
             <span class="home-meta-pill">
-              <i class="ti ti-calendar-event"></i> Tahun Ajaran <strong>2026/2027</strong>
+              <i class="ti ti-calendar-event"></i> Tahun Ajaran:
+              <select id="globalTahunAjaranSelect" onchange="changeGlobalTahunAjaran(this.value)" style="border:none; background:transparent; font-weight:800; color:#0f172a; cursor:pointer; outline:none; padding:0 2px;">
+                <option value="2026/2027">2026/2027</option>
+              </select>
             </span>
             <span class="home-meta-pill">
               <i class="ti ti-shield-check"></i> Hak Akses: <strong id="homeUserRole">GURU PEMBINA</strong>
@@ -282,6 +285,12 @@
             </button>
             <button type="button" class="btn btn-outline-primary btn-sm" id="btnHeroAuditLog" onclick="switchView('auditlog')">
               <i class="ti ti-shield-lock"></i> Pantau Log Sistem
+            </button>
+            <button type="button" class="btn btn-outline-primary btn-sm" id="btnKelolaTahunAjaran" onclick="openModalTahunAjaran()">
+              <i class="ti ti-calendar-plus"></i> Tahun Anggaran
+            </button>
+            <button type="button" class="btn btn-outline-success btn-sm" id="btnBackupDb" onclick="downloadAdminBackupDb()">
+              <i class="ti ti-database-export"></i> Backup DB
             </button>
           </div>
         </div>
@@ -939,7 +948,10 @@
           </h1>
           <span class="badge-counter" id="lpjCountBadge">0 Kegiatan</span>
         </div>
-        <div class="header-right-actions">
+        <div class="header-right-actions" style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" onclick="openModalBku()" title="Lihat &amp; Cetak Buku Kas Umum (BKU)">
+            <i class="ti ti-book"></i> Buku Kas Umum (BKU)
+          </button>
           <a href="/api/export/lpj/excel" class="btn btn-secondary btn-sm" id="btnExportLpjExcel" title="Unduh data rekapitulasi realisasi belanja ke format Excel">
             <i class="ti ti-file-spreadsheet" style="color: #059669;"></i>
             Ekspor Excel (.xlsx)
@@ -1449,6 +1461,68 @@
                   bundel-nota.pdf
                 </div>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="clearEditorMasterFile(event)" style="padding: 4px 8px; font-size: 0.72rem;">Hapus</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- KARTU 3B: Pemungutan & Setoran Pajak Belanja -->
+          <div class="lpj-editor-card" id="editorLpjPajakCard" style="border-left: 4px solid #7c3aed;">
+            <div class="lpj-editor-card-header">
+              <div>
+                <span class="lpj-section-tag" style="background:#f3e8ff; color:#6d28d9;"><i class="ti ti-receipt-tax"></i> Pajak Belanja &amp; Bukti Setor (Opsional)</span>
+                <p style="font-size: 0.76rem; color: var(--text-muted); margin: 4px 0 0;">
+                  Isi jika terdapat pemungutan PPN, PPh 21/22/23, atau Pajak Daerah. Otomatis masuk ke Buku Kas Umum (BKU) &amp; Rincian Belanja.
+                </p>
+              </div>
+              <span style="font-family:'Outfit',sans-serif; font-weight:800; font-size:1.05rem; color:#6d28d9;" id="editorPajakTotalDisplay">Total Pajak: Rp 0</span>
+            </div>
+
+            <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 10px;">
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label" style="font-size:0.78rem;">PPN (Rp)</label>
+                <input type="text" inputmode="numeric" class="form-input rupiah-input" id="editorPajakPpn" placeholder="0" oninput="formatCurrencyInput(this); recalculateEditorPajakTotal()">
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label" style="font-size:0.78rem;">PPh 21 (Honor/Jasa)</label>
+                <input type="text" inputmode="numeric" class="form-input rupiah-input" id="editorPajakPph21" placeholder="0" oninput="formatCurrencyInput(this); recalculateEditorPajakTotal()">
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label" style="font-size:0.78rem;">PPh 22 (Barang)</label>
+                <input type="text" inputmode="numeric" class="form-input rupiah-input" id="editorPajakPph22" placeholder="0" oninput="formatCurrencyInput(this); recalculateEditorPajakTotal()">
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label" style="font-size:0.78rem;">PPh 23 (Sewa/Jasa)</label>
+                <input type="text" inputmode="numeric" class="form-input rupiah-input" id="editorPajakPph23" placeholder="0" oninput="formatCurrencyInput(this); recalculateEditorPajakTotal()">
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label" style="font-size:0.78rem;">Pajak Daerah</label>
+                <input type="text" inputmode="numeric" class="form-input rupiah-input" id="editorPajakDaerah" placeholder="0" oninput="formatCurrencyInput(this); recalculateEditorPajakTotal()">
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label" style="font-size:0.78rem;">Status Setor Pajak</label>
+                <select class="form-select" id="editorPajakStatus">
+                  <option value="BELUM_SETOR">Belum Disetor</option>
+                  <option value="SUDAH_SETOR">Sudah Disetor</option>
+                </select>
+              </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: end;">
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label" style="font-size:0.78rem;">Kode Billing / NTPN</label>
+                <input type="text" class="form-input" id="editorPajakNtpn" placeholder="Cth: 123456789012345 / NTPN">
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <input type="file" id="editorPajakFileInput" accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/*" style="display:none;" onchange="handleEditorPajakFileSelect(event)">
+                <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                  <button type="button" class="btn btn-outline-secondary btn-sm" onclick="document.getElementById('editorPajakFileInput').click()">
+                    <i class="ti ti-upload"></i> Unggah Bukti Setor Pajak
+                  </button>
+                  <button type="button" class="btn btn-outline-primary btn-sm" id="btnPreviewEditorPajakFile" style="display:none;" onclick="previewEditorPajakFile()">
+                    <i class="ti ti-eye"></i> Lihat Bukti Pajak
+                  </button>
+                </div>
+                <div id="editorPajakFileName" style="font-size:0.72rem; color:var(--text-muted); margin-top:3px;"></div>
               </div>
             </div>
           </div>
@@ -2749,6 +2823,91 @@
     </div>
   </div>
 
+  <!-- Modal 6: Buku Kas Umum (BKU) -->
+  <div class="modal-overlay" id="modalBku" data-static-backdrop="true">
+    <div class="modal-box" style="max-width: 980px; width: 96%;">
+      <div class="modal-header">
+        <div class="modal-title" style="display:flex; align-items:center; gap:8px;">
+          <i class="ti ti-book" style="color: var(--primary);"></i>
+          <span>Buku Kas Umum (BKU) Sekolah</span>
+        </div>
+        <button type="button" class="btn btn-secondary btn-icon-only btn-sm" onclick="closeModalBku()">✕</button>
+      </div>
+      <div class="modal-body" style="max-height: 75vh; overflow-y: auto;">
+        <div style="display:flex; gap:10px; align-items:end; flex-wrap:wrap; margin-bottom:14px;">
+          <div>
+            <label class="form-label" style="font-size:0.76rem;">Filter Bulan</label>
+            <input type="month" class="form-input" id="bkuFilterBulan" onchange="loadModalBkuData()" style="width:170px;">
+          </div>
+          <div>
+            <label class="form-label" style="font-size:0.76rem;">Tahun Anggaran</label>
+            <select class="form-select" id="bkuFilterTahun" onchange="loadModalBkuData()" style="width:160px;">
+              <option value="ALL">Semua Tahun</option>
+            </select>
+          </div>
+          <button type="button" class="btn btn-outline-secondary btn-sm" onclick="document.getElementById('bkuFilterBulan').value=''; loadModalBkuData();">Reset Bulan</button>
+          <a href="#" target="_blank" id="btnCetakBkuResmi" class="btn btn-primary btn-sm" style="margin-left:auto;">
+            <i class="ti ti-printer"></i> Cetak BKU (A4)
+          </a>
+        </div>
+
+        <div id="bkuSummaryGrid" style="display:grid; grid-template-columns:repeat(4, 1fr); gap:10px; margin-bottom:14px;"></div>
+
+        <div class="rab-excel-wrapper">
+          <table class="rab-excel-table" style="min-width:780px;">
+            <thead>
+              <tr>
+                <th style="width:36px;">No</th>
+                <th style="width:92px;">Tanggal</th>
+                <th style="width:120px;">No. Bukti</th>
+                <th>Uraian</th>
+                <th style="width:110px; text-align:right;">Masuk</th>
+                <th style="width:110px; text-align:right;">Keluar</th>
+                <th style="width:100px; text-align:right;">Pajak</th>
+                <th style="width:120px; text-align:right;">Saldo</th>
+              </tr>
+            </thead>
+            <tbody id="bkuTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="closeModalBku()">Tutup</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 7: Kelola & Tutup Buku Tahun Anggaran -->
+  <div class="modal-overlay" id="modalTahunAjaran" data-static-backdrop="true">
+    <div class="modal-box" style="max-width: 500px; width: 95%;">
+      <div class="modal-header">
+        <div class="modal-title"><i class="ti ti-calendar-plus" style="color:var(--primary); margin-right:6px;"></i> Tahun Anggaran &amp; Tutup Buku</div>
+        <button type="button" class="btn btn-secondary btn-icon-only btn-sm" onclick="closeModalTahunAjaran()">✕</button>
+      </div>
+      <form onsubmit="submitTutupBukuTahunBaru(event)">
+        <div class="modal-body">
+          <p style="font-size:0.82rem; color:var(--text-muted); margin-bottom:12px;">
+            Gunakan fitur ini saat pergantian tahun anggaran untuk menyalin struktur pos RKAS ke tahun baru dengan saldo serapan awal Rp 0, tanpa menghapus arsip tahun sebelumnya.
+          </p>
+          <div class="form-group">
+            <label class="form-label">Salin Struktur RKAS dari Tahun *</label>
+            <select class="form-select" id="selectTahunAsal" required></select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Tahun Anggaran Baru (Tujuan) *</label>
+            <input type="text" class="form-input" id="inputTahunTujuan" placeholder="Cth: 2027/2028" required>
+          </div>
+        </div>
+        <div class="modal-footer" style="display:flex; justify-content:flex-end; gap:8px;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="closeModalTahunAjaran()">Batal</button>
+          <button type="submit" class="btn btn-primary btn-sm" id="btnSubmitTahunBaru">
+            <i class="ti ti-check"></i> Buka Tahun Anggaran Baru
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   </div> <!-- /#appAuthenticatedShell -->
 
   <!-- Tabler Core JS, SweetAlert2, Chart.js, jQuery & Summernote -->
@@ -2757,6 +2916,6 @@
   <script src="/libs/chartjs/chart.umd.min.js"></script>
   <script src="/libs/summernote/jquery.min.js"></script>
   <script src="/libs/summernote/summernote-lite.min.js"></script>
-  <script src="/js/app.js?v=3.0.3"></script>
+  <script src="/js/app.js?v=3.0.4"></script>
 </body>
 </html>

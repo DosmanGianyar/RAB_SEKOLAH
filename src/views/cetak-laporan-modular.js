@@ -587,6 +587,29 @@ function renderCetakLaporanModular({ proposal }) {
 
         ${lpj.catatan_lpj ? `<div class="narasi-body" style="margin-top: 8px; font-size: 9pt;"><strong>Catatan:</strong> ${sanitizeRichHtml(lpj.catatan_lpj)}</div>` : ''}
 
+        ${(() => {
+          let pm = null;
+          if (lpj.pajak_meta) {
+            try { pm = typeof lpj.pajak_meta === 'string' ? JSON.parse(lpj.pajak_meta) : lpj.pajak_meta; } catch (_) {}
+          }
+          if (!pm || Number(pm.total_pajak || 0) <= 0) return '';
+          return `
+            <table class="summary-finance-table" style="margin-top: 10px;">
+              <tr>
+                <td colspan="2" style="background:#f8fafc;"><strong>RINCIAN PEMUNGUTAN / SETORAN PAJAK BELANJA</strong></td>
+              </tr>
+              <tr>
+                <td>PPN: ${formatRupiah(pm.ppn_nominal)} &bull; PPh 21: ${formatRupiah(pm.pph21_nominal)} &bull; PPh 22: ${formatRupiah(pm.pph22_nominal)} &bull; PPh 23: ${formatRupiah(pm.pph23_nominal)} &bull; Pajak Daerah: ${formatRupiah(pm.pajak_daerah_nominal)}</td>
+                <td class="text-right" style="width: 170px;"><strong>Total Pajak: ${formatRupiah(pm.total_pajak)}</strong></td>
+              </tr>
+              <tr>
+                <td>Kode Billing / NTPN: <strong>${escapeHtml(pm.ntpn_kode_billing || '-')}</strong></td>
+                <td class="text-right">Status: <strong>${pm.status_setor === 'SUDAH_SETOR' ? 'SUDAH DISETOR' : 'BELUM DISETOR'}</strong></td>
+              </tr>
+            </table>
+          `;
+        })()}
+
         <div class="sig-row-2col" style="margin-top: 22px; margin-bottom: 16px;">
           <div class="sig-col">
             ${escapeHtml(wakasekJabatan)},

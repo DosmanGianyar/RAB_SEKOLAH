@@ -837,9 +837,11 @@ function showAuthenticatedApp(user) {
   if (appShell) appShell.style.display = 'block';
 
   renderUserHeader(currentUser);
-  loadSummaryStats();
-  loadPosAnggaran().then(() => {
-    restoreRouteFromHash();
+  loadTahunAjaranOptions().then(() => {
+    loadSummaryStats();
+    loadPosAnggaran().then(() => {
+      restoreRouteFromHash();
+    });
   });
 }
 
@@ -1544,9 +1546,47 @@ async function switchUserRole(userId) {
 }
 
 // --- 3. Financial Summary Stats & Pos Anggaran ---
+let activeGlobalTahunAjaran = 'ALL';
+
+async function loadTahunAjaranOptions() {
+  try {
+    const res = await fetch('/api/tahun-ajaran');
+    const data = await res.json();
+    if (!data.success) return;
+    const sel = document.getElementById('globalTahunAjaranSelect');
+    if (sel) {
+      sel.innerHTML = `<option value="ALL">Semua Tahun</option>` +
+        (data.list || []).map(t => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
+      if (activeGlobalTahunAjaran === 'ALL' && data.active) {
+        activeGlobalTahunAjaran = data.active;
+      }
+      sel.value = activeGlobalTahunAjaran;
+    }
+    const selBku = document.getElementById('bkuFilterTahun');
+    if (selBku) {
+      selBku.innerHTML = `<option value="ALL">Semua Tahun</option>` +
+        (data.list || []).map(t => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
+      selBku.value = activeGlobalTahunAjaran;
+    }
+    const selAsal = document.getElementById('selectTahunAsal');
+    if (selAsal) {
+      selAsal.innerHTML = (data.list || []).map(t => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
+      if (data.active) selAsal.value = data.active;
+    }
+  } catch (_) {}
+}
+
+async function changeGlobalTahunAjaran(val) {
+  activeGlobalTahunAjaran = val || 'ALL';
+  await Promise.all([loadSummaryStats(), loadPosAnggaran(), loadProposalsList()]);
+}
+window.changeGlobalTahunAjaran = changeGlobalTahunAjaran;
+
 async function loadSummaryStats() {
   try {
-    const res = await fetch('/api/summary');
+    const qs = activeGlobalTahunAjaran && activeGlobalTahunAjaran !== 'ALL'
+      ? `?tahun_ajaran=${encodeURIComponent(activeGlobalTahunAjaran)}` : '';
+    const res = await fetch('/api/summary' + qs);
     const data = await res.json();
     if (data.success && data.summary) {
       const s = data.summary;
@@ -1818,7 +1858,9 @@ async function loadPosAnggaran() {
   }
 
   try {
-    const res = await fetch('/api/pos-anggaran');
+    const qs = activeGlobalTahunAjaran && activeGlobalTahunAjaran !== 'ALL'
+      ? `?tahun_ajaran=${encodeURIComponent(activeGlobalTahunAjaran)}` : '';
+    const res = await fetch('/api/pos-anggaran' + qs);
     const data = await res.json();
     if (data.success && data.data) {
       currentPosList = data.data;
@@ -3102,7 +3144,9 @@ async function loadProposalsList() {
   container.innerHTML = '<div style="text-align: center; padding: 40px; color: var(--text-muted);">Memuat riwayat usulan...</div>';
 
   try {
-    const res = await fetch('/api/pengajuan');
+    const qs = activeGlobalTahunAjaran && activeGlobalTahunAjaran !== 'ALL'
+      ? `?tahun_ajaran=${encodeURIComponent(activeGlobalTahunAjaran)}` : '';
+    const res = await fetch('/api/pengajuan' + qs);
     if (res.status === 401) {
       showLoginScreen();
       return;
@@ -5094,6 +5138,9 @@ function applyLpjComponentsLayout() {
   const catatanCard = document.getElementById('editorLpjCatatanCard');
   if (catatanCard) catatanCard.style.display = (hasNarasi || active.has('rincian_belanja')) ? 'block' : 'none';
 
+  const pajakCard = document.getElementById('editorLpjPajakCard');
+  if (pajakCard) pajakCard.style.display = (hasKwitansi || hasNota) ? 'block' : 'none';
+
   const elTem = document.getElementById('editorLpjTempat');
   const elPes = document.getElementById('editorLpjPeserta');
   if (elTem) elTem.required = hasNarasi;
@@ -5562,6 +5609,41 @@ async function navigateToLpjEditor(proposalId) {
         addEditorBarangRow();
       }
     }
+
+    // Setup Pajak Belanja
+    let pMeta = {};
+    if (lpjData.pajak_meta) {
+      try {
+        pMeta = typeof lpjData.pajak_meta === 'string' ? JSON.parse(lpjData.pajak_meta) : lpjData.pajak_meta;
+      } catch (_) {}
+    }
+    const setPajakVal = (id, num) => {
+      const el = document.getElementById(id);
+      if (el) el.value = Number(num) > 0 ? Number(num).toLocaleString('id-ID') : '';
+    };
+    setPajakVal('editorPajakPpn', pMeta.ppn_nominal || 0);
+    setPajakVal('editorPajakPph21', pMeta.pph21_nominal || 0);
+    setPajakVal('editorPajakPph22', pMeta.pph22_nominal || 0);
+    setPajakVal('editorPajakPph23', pMeta.pph23_nominal || 0);
+    setPajakVal('editorPajakDaerah', pMeta.pajak_daerah_nominal || 0);
+    const elNtpn = document.getElementById('editorPajakNtpn');
+    if (elNtpn) elNtpn.value = pMeta.ntpn_kode_billing || '';
+    const elStatusPajak = document.getElementById('editorPajakStatus');
+    if (elStatusPajak) elStatusPajak.value = pMeta.status_setor || 'BELUM_SETOR';
+    selectedEditorPajakFile = null;
+    existingEditorPajakFileUrl = pMeta.file_bukti_pajak_url || null;
+    const pajakInput = document.getElementById('editorPajakFileInput');
+    if (pajakInput) pajakInput.value = '';
+    const pajakBtnPrev = document.getElementById('btnPreviewEditorPajakFile');
+    const pajakFileNameEl = document.getElementById('editorPajakFileName');
+    if (existingEditorPajakFileUrl) {
+      if (pajakBtnPrev) pajakBtnPrev.style.display = 'inline-flex';
+      if (pajakFileNameEl) pajakFileNameEl.textContent = existingEditorPajakFileUrl.split('/').pop();
+    } else {
+      if (pajakBtnPrev) pajakBtnPrev.style.display = 'none';
+      if (pajakFileNameEl) pajakFileNameEl.textContent = '';
+    }
+    recalculateEditorPajakTotal();
 
     // Inisialisasi Komponen Modular (12 Item)
     let savedComponents = null;
@@ -6260,6 +6342,10 @@ async function executeSaveLpj({ isDraft = false } = {}) {
   formData.append('total_belanja_riil', totalBelanja);
   formData.append('template_laporan', templateLaporan);
   formData.append('komponen_laporan', JSON.stringify(selectedComponents));
+  formData.append('pajak_meta', JSON.stringify(collectEditorPajakMeta()));
+  if (selectedEditorPajakFile) {
+    formData.append('file_bukti_pajak', selectedEditorPajakFile);
+  }
 
   if (isBarangActive) {
     formData.append('barang_meta', JSON.stringify(collectEditorBarangMeta()));
@@ -7527,3 +7613,191 @@ async function simpanPengaturanSekolah(kunci, btn) {
   }
 }
 window.simpanPengaturanSekolah = simpanPengaturanSekolah;
+
+// ==========================================================================
+// PAJAK BELANJA, BUKU KAS UMUM (BKU), BACKUP DB & MULTI-TAHUN ANGGARAN
+// ==========================================================================
+let selectedEditorPajakFile = null;
+let existingEditorPajakFileUrl = null;
+
+function recalculateEditorPajakTotal() {
+  const ppn = parseRupiahInput(document.getElementById('editorPajakPpn')?.value || '0');
+  const pph21 = parseRupiahInput(document.getElementById('editorPajakPph21')?.value || '0');
+  const pph22 = parseRupiahInput(document.getElementById('editorPajakPph22')?.value || '0');
+  const pph23 = parseRupiahInput(document.getElementById('editorPajakPph23')?.value || '0');
+  const daerah = parseRupiahInput(document.getElementById('editorPajakDaerah')?.value || '0');
+  const total = ppn + pph21 + pph22 + pph23 + daerah;
+  const disp = document.getElementById('editorPajakTotalDisplay');
+  if (disp) disp.textContent = 'Total Pajak: ' + formatRupiah(total);
+  return total;
+}
+window.recalculateEditorPajakTotal = recalculateEditorPajakTotal;
+
+function collectEditorPajakMeta() {
+  const ppn_nominal = parseRupiahInput(document.getElementById('editorPajakPpn')?.value || '0');
+  const pph21_nominal = parseRupiahInput(document.getElementById('editorPajakPph21')?.value || '0');
+  const pph22_nominal = parseRupiahInput(document.getElementById('editorPajakPph22')?.value || '0');
+  const pph23_nominal = parseRupiahInput(document.getElementById('editorPajakPph23')?.value || '0');
+  const pajak_daerah_nominal = parseRupiahInput(document.getElementById('editorPajakDaerah')?.value || '0');
+  return {
+    ppn_nominal,
+    pph21_nominal,
+    pph22_nominal,
+    pph23_nominal,
+    pajak_daerah_nominal,
+    total_pajak: ppn_nominal + pph21_nominal + pph22_nominal + pph23_nominal + pajak_daerah_nominal,
+    ntpn_kode_billing: (document.getElementById('editorPajakNtpn')?.value || '').trim(),
+    status_setor: document.getElementById('editorPajakStatus')?.value || 'BELUM_SETOR',
+    file_bukti_pajak_url: existingEditorPajakFileUrl || null
+  };
+}
+
+function handleEditorPajakFileSelect(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  if (!validateUploadedFile(file, true)) {
+    event.target.value = '';
+    return;
+  }
+  selectedEditorPajakFile = file;
+  const btnPrev = document.getElementById('btnPreviewEditorPajakFile');
+  const nameEl = document.getElementById('editorPajakFileName');
+  if (btnPrev) btnPrev.style.display = 'inline-flex';
+  if (nameEl) nameEl.textContent = `${file.name} (${Math.round(file.size / 1024)} KB)`;
+}
+window.handleEditorPajakFileSelect = handleEditorPajakFileSelect;
+
+function previewEditorPajakFile() {
+  if (selectedEditorPajakFile) {
+    if (activePreviewObjectUrl) URL.revokeObjectURL(activePreviewObjectUrl);
+    activePreviewObjectUrl = URL.createObjectURL(selectedEditorPajakFile);
+    openFilePreviewModal(activePreviewObjectUrl, 'Bukti Setor Pajak: ' + selectedEditorPajakFile.name);
+  } else if (existingEditorPajakFileUrl) {
+    openFilePreviewModal(existingEditorPajakFileUrl, 'Bukti Setor Pajak: ' + existingEditorPajakFileUrl.split('/').pop());
+  }
+}
+window.previewEditorPajakFile = previewEditorPajakFile;
+
+async function openModalBku() {
+  const modal = document.getElementById('modalBku');
+  if (modal) modal.classList.add('active');
+  await loadTahunAjaranOptions();
+  await loadModalBkuData();
+}
+window.openModalBku = openModalBku;
+
+function closeModalBku() {
+  const modal = document.getElementById('modalBku');
+  if (modal) modal.classList.remove('active');
+}
+window.closeModalBku = closeModalBku;
+
+async function loadModalBkuData() {
+  const bulan = document.getElementById('bkuFilterBulan')?.value || '';
+  const tahun = document.getElementById('bkuFilterTahun')?.value || 'ALL';
+  const btnCetak = document.getElementById('btnCetakBkuResmi');
+  if (btnCetak) {
+    btnCetak.href = `/cetak-bku?bulan=${encodeURIComponent(bulan)}&tahun_ajaran=${encodeURIComponent(tahun)}`;
+  }
+  const tbody = document.getElementById('bkuTableBody');
+  const sumGrid = document.getElementById('bkuSummaryGrid');
+  if (tbody) tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; padding:24px;">Memuat Buku Kas Umum...</td></tr>';
+
+  try {
+    const res = await fetch(`/api/bku?bulan=${encodeURIComponent(bulan)}&tahun_ajaran=${encodeURIComponent(tahun)}`);
+    const data = await res.json();
+    if (!data.success || !data.data) throw new Error(data.message || 'Gagal memuat BKU');
+    const { entries, summary } = data.data;
+
+    if (sumGrid) {
+      sumGrid.innerHTML = `
+        <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:10px 12px;">
+          <div style="font-size:0.72rem; color:#64748b; font-weight:700;">SALDO AWAL</div>
+          <div style="font-weight:800; font-size:0.98rem;">${formatRupiah(summary.saldo_awal)}</div>
+        </div>
+        <div style="background:#ecfdf5; border:1px solid #a7f3d0; border-radius:8px; padding:10px 12px;">
+          <div style="font-size:0.72rem; color:#047857; font-weight:700;">MASUK (KEMBALI KAS)</div>
+          <div style="font-weight:800; font-size:0.98rem; color:#047857;">${formatRupiah(summary.total_penerimaan)}</div>
+        </div>
+        <div style="background:#fffbeb; border:1px solid #fcd34d; border-radius:8px; padding:10px 12px;">
+          <div style="font-size:0.72rem; color:#b45309; font-weight:700;">KELUAR (PENCAIRAN)</div>
+          <div style="font-weight:800; font-size:0.98rem; color:#b45309;">${formatRupiah(summary.total_pengeluaran)}</div>
+        </div>
+        <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:10px 12px;">
+          <div style="font-size:0.72rem; color:#1d4ed8; font-weight:700;">SALDO AKHIR / PAJAK</div>
+          <div style="font-weight:800; font-size:0.98rem; color:#1d4ed8;">${formatRupiah(summary.saldo_akhir)}</div>
+          <div style="font-size:0.7rem; color:#6d28d9; font-weight:700;">Pajak: ${formatRupiah(summary.total_pajak)}</div>
+        </div>
+      `;
+    }
+
+    if (tbody) {
+      if (!entries || entries.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; padding:24px; color:#64748b;">Belum ada mutasi kas pada periode ini.</td></tr>';
+      } else {
+        tbody.innerHTML = entries.map(e => `
+          <tr>
+            <td style="text-align:center;">${e.no}</td>
+            <td style="white-space:nowrap;">${escapeHtml(e.tanggal)}</td>
+            <td style="font-size:0.78rem;">${escapeHtml(e.no_bukti)}</td>
+            <td>${escapeHtml(e.uraian)}</td>
+            <td style="text-align:right; color:#047857; font-weight:600;">${e.penerimaan > 0 ? formatRupiah(e.penerimaan) : '-'}</td>
+            <td style="text-align:right; color:#b45309; font-weight:600;">${e.pengeluaran > 0 ? formatRupiah(e.pengeluaran) : '-'}</td>
+            <td style="text-align:right; color:#6d28d9; font-weight:600;">${e.pajak > 0 ? formatRupiah(e.pajak) : '-'}</td>
+            <td style="text-align:right; font-weight:700;">${formatRupiah(e.saldo)}</td>
+          </tr>
+        `).join('');
+      }
+    }
+  } catch (err) {
+    if (tbody) tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color:#dc2626; padding:20px;">${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+window.loadModalBkuData = loadModalBkuData;
+
+async function openModalTahunAjaran() {
+  await loadTahunAjaranOptions();
+  const modal = document.getElementById('modalTahunAjaran');
+  if (modal) modal.classList.add('active');
+}
+window.openModalTahunAjaran = openModalTahunAjaran;
+
+function closeModalTahunAjaran() {
+  const modal = document.getElementById('modalTahunAjaran');
+  if (modal) modal.classList.remove('active');
+}
+window.closeModalTahunAjaran = closeModalTahunAjaran;
+
+async function submitTutupBukuTahunBaru(event) {
+  event.preventDefault();
+  const from_tahun = document.getElementById('selectTahunAsal')?.value || '';
+  const to_tahun = (document.getElementById('inputTahunTujuan')?.value || '').trim();
+  const btn = document.getElementById('btnSubmitTahunBaru');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/admin/tahun-ajaran/tutup-buku', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from_tahun, to_tahun })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.message || 'Gagal membuka tahun anggaran baru.');
+    if (typeof showNotification === 'function') {
+      showNotification(`✓ Tahun anggaran ${data.tahun_ajaran_aktif} berhasil dibuka (${data.count} pos RKAS).`);
+    }
+    activeGlobalTahunAjaran = data.tahun_ajaran_aktif;
+    closeModalTahunAjaran();
+    await loadTahunAjaranOptions();
+    await Promise.all([loadSummaryStats(), loadPosAnggaran(), loadProposalsList()]);
+  } catch (err) {
+    alert(err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+window.submitTutupBukuTahunBaru = submitTutupBukuTahunBaru;
+
+function downloadAdminBackupDb() {
+  window.location.href = '/api/admin/backup-db';
+}
+window.downloadAdminBackupDb = downloadAdminBackupDb;

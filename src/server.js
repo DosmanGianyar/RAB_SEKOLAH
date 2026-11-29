@@ -1,6 +1,7 @@
 const express = require('express');
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
 const QRCode = require('qrcode');
 const multer = require('multer');
 const XLSX = require('xlsx');
@@ -14,6 +15,10 @@ const {
   updatePosAnggaran,
   deletePosAnggaran,
   importRkasFromExcel,
+  getBukuKasUmum,
+  getAvailableTahunAjaran,
+  clonePosAnggaranToTahunBaru,
+  db,
   getAllUsers,
   getGuruAccountsList,
   getUserStats,
@@ -46,6 +51,7 @@ const { renderCetakLpjBundel } = require('./views/cetak-lpj-bundel');
 const { renderCetakPengadaanJasa } = require('./views/cetak-pengadaan-jasa');
 const { renderCetakPengadaanBarang } = require('./views/cetak-pengadaan-barang');
 const { renderCetakLaporanModular } = require('./views/cetak-laporan-modular');
+const { renderCetakBku } = require('./views/cetak-bku');
 const { renderCetakRkas } = require('./views/cetak-rkas');
 const { renderVerifikasiPublik } = require('./views/verifikasi-publik');
 
@@ -403,13 +409,13 @@ app.get('/api/audit-logs', requireAuth, (req, res) => {
 
 // Summary overview stats
 app.get('/api/summary', (req, res) => {
-  const summary = getSystemSummary();
+  const summary = getSystemSummary(req.query.tahun_ajaran);
   res.json({ success: true, summary });
 });
 
-// Pos Anggaran List (Mendukung filter SNP)
+// Pos Anggaran List (Mendukung filter SNP & Tahun Ajaran)
 app.get('/api/pos-anggaran', (req, res) => {
-  const list = getPosAnggaranList(req.query.snp);
+  const list = getPosAnggaranList(req.query.snp, req.query.tahun_ajaran);
   res.json({ success: true, data: list });
 });
 
@@ -594,7 +600,7 @@ app.delete('/api/pos-anggaran/:id', requireAuth, (req, res) => {
 // List Pengajuan (Filtered for Guru, Global for Bendahara/Kepsek)
 app.get('/api/pengajuan', requireAuth, (req, res) => {
   try {
-    const list = getPengajuanList(req.user.id, req.user.role);
+    const list = getPengajuanList(req.user.id, req.user.role, req.query.tahun_ajaran);
     res.json({ success: true, data: list, userRole: req.user.role });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -1263,7 +1269,8 @@ app.post('/api/pengajuan/:id/lpj', requireAuth, uploadNota.any(), (req, res) => 
       jasa_penerima_nama,
       jasa_teks_perjanjian,
       barang_meta,
-      komponen_laporan
+      komponen_laporan,
+      pajak_meta
     } = req.body;
 
     // Petakan semua berkas yang terunggah berdasarkan nama field
@@ -1340,6 +1347,15 @@ app.post('/api/pengajuan/:id/lpj', requireAuth, uploadNota.any(), (req, res) => 
 
     const isDraft = is_draft === 'true' || is_draft === true;
 
+    let finalPajakMeta = pajak_meta || null;
+    if (fileMap['file_bukti_pajak']) {
+      try {
+        const pm = finalPajakMeta ? (typeof finalPajakMeta === 'string' ? JSON.parse(finalPajakMeta) : finalPajakMeta) : {};
+        pm.file_bukti_pajak_url = fileMap['file_bukti_pajak'];
+        finalPajakMeta = JSON.stringify(pm);
+      } catch (_) {}
+    }
+
     const updated = submitLpjByGuru({
       pengajuan_id: Number(req.params.id),
       user_id: req.user.id,
@@ -1366,7 +1382,8 @@ app.post('/api/pengajuan/:id/lpj', requireAuth, uploadNota.any(), (req, res) => 
       jasa_teks_perjanjian,
       jasa_file_perjanjian_url: filePerjanjianUrl,
       barang_meta,
-      komponen_laporan
+      komponen_laporan,
+      pajak_meta: finalPajakMeta
     });
 
     res.json({
@@ -1436,6 +1453,72 @@ app.use((req, res) => {
 });
 
 // Start Server
+app.get('/api/bku', requireAuth, (req, res) => {
+  try {
+    const bku = getBukuKasUmum({
+      bulan: req.query.bulan || '',
+      tahun_ajaran: req.query.tahun_ajaran || ''
+    });
+    res.json({ success: true, data: bku });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.get('/cetak-bku', requireAuth, (req, res) => {
+  try {
+    const bulan = req.query.bulan || '';
+    const tahun_ajaran = req.query.tahun_ajaran || '';
+    const bku = getBukuKasUmum({ bulan, tahun_ajaran });
+    const html = renderCetakBku({ bku, bulan, tahun_ajaran });
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch (err) {
+    res.status(500).send('Gagal mencetak BKU: ' + err.message);
+  }
+});
+
+app.get('/api/tahun-ajaran', requireAuth, (req, res) => {
+  try {
+    const data = getAvailableTahunAjaran();
+    res.json({ success: true, ...data });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/admin/tahun-ajaran/tutup-buku', requireAuth, (req, res) => {
+  try {
+    if (!['ADMIN', 'KEPALA_SEKOLAH', 'ANALISIS_SDM'].includes(req.user.role)) {
+      return res.status(403).json({ success: false, message: 'Akses ditolak: Hanya Admin, Kepala Sekolah, atau Analisis SDM.' });
+    }
+    const result = clonePosAnggaranToTahunBaru({
+      from_tahun: req.body.from_tahun,
+      to_tahun: req.body.to_tahun,
+      callerUser: req.user
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+});
+
+app.get('/api/admin/backup-db', requireAuth, (req, res) => {
+  try {
+    if (!['ADMIN', 'KEPALA_SEKOLAH', 'ANALISIS_SDM', 'BENDAHARA'].includes(req.user.role)) {
+      return res.status(403).json({ success: false, message: 'Akses ditolak.' });
+    }
+    const today = new Date().toISOString().split('T')[0];
+    const tmpPath = path.join(os.tmpdir(), `rab_backup_${Date.now()}.db`);
+    db.exec(`VACUUM INTO '${tmpPath.replace(/'/g, "''")}'`);
+    res.download(tmpPath, `backup_rab_sekolah_${today}.db`, () => {
+      try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) {}
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Gagal membuat backup database: ' + err.message });
+  }
+});
+
 app.listen(PORT, () => {
   console.log(`====================================================`);
   console.log(`🚀 Sistem E-RAB Sekolah berjalan aktif di port: ${PORT}`);

@@ -298,6 +298,9 @@ function initDatabase() {
   if (!lpjColNames.includes('komponen_laporan')) {
     db.prepare(`ALTER TABLE lpj_pertanggungjawaban ADD COLUMN komponen_laporan TEXT`).run();
   }
+  if (!lpjColNames.includes('pajak_meta')) {
+    db.prepare(`ALTER TABLE lpj_pertanggungjawaban ADD COLUMN pajak_meta TEXT`).run();
+  }
 
   // Migrasi kolom password pada users jika belum ada
   const userTableInfo = db.prepare(`PRAGMA table_info(users)`).all();
@@ -693,17 +696,25 @@ function importRkasFromExcel(customFilePath = null) {
 }
 
 // Queries & Calculations
-function getPosAnggaranList(snpFilter = null) {
+function getPosAnggaranList(snpFilter = null, tahunAjaran = null) {
   let query = `
     SELECT id, no_kelompok, kode_kelompok, nama_kelompok, kode_rekening, snp, program_induk, nama_pos, tahun_ajaran,
            volume, satuan, tarif_harga, pagu_awal, total_terserap, pagu_tercadangkan, keterangan,
            (pagu_awal - total_terserap - pagu_tercadangkan) AS sisa_pagu
     FROM pos_anggaran
   `;
+  const where = [];
   const params = [];
   if (snpFilter && snpFilter !== 'ALL') {
-    query += ` WHERE snp = ?`;
+    where.push(`snp = ?`);
     params.push(snpFilter);
+  }
+  if (tahunAjaran && tahunAjaran !== 'ALL') {
+    where.push(`tahun_ajaran = ?`);
+    params.push(tahunAjaran);
+  }
+  if (where.length > 0) {
+    query += ` WHERE ` + where.join(' AND ');
   }
   query += ` ORDER BY no_kelompok ASC, id ASC`;
 
@@ -1068,22 +1079,35 @@ function deleteSession(token) {
   db.prepare(`DELETE FROM user_sessions WHERE token = ?`).run(token);
 }
 
-function getSystemSummary() {
-  const totals = db.prepare(`
+function getSystemSummary(tahunAjaran = null) {
+  let posSql = `
     SELECT 
       SUM(pagu_awal) as total_pagu,
       SUM(total_terserap) as total_terserap,
       SUM(pagu_tercadangkan) as total_tercadangkan
     FROM pos_anggaran
-  `).get();
+  `;
+  const posParams = [];
+  if (tahunAjaran && tahunAjaran !== 'ALL') {
+    posSql += ` WHERE tahun_ajaran = ?`;
+    posParams.push(tahunAjaran);
+  }
+  const totals = db.prepare(posSql).get(...posParams);
 
   const total_pagu = totals.total_pagu || 0;
   const total_terserap = totals.total_terserap || 0;
   const total_tercadangkan = totals.total_tercadangkan || 0;
   const sisa_pagu_aktif = total_pagu - total_terserap - total_tercadangkan;
 
-  const countProposal = db.prepare('SELECT COUNT(*) as count FROM pengajuan_kegiatan').get().count;
-  const countPending = db.prepare("SELECT COUNT(*) as count FROM pengajuan_kegiatan WHERE status IN ('MENUNGGU_REVIEW', 'MENUNGGU_PERSETUJUAN_KEPSEK')").get().count;
+  let propWhere = ` WHERE (p.is_deleted = 0 OR p.is_deleted IS NULL)`;
+  const propParams = [];
+  if (tahunAjaran && tahunAjaran !== 'ALL') {
+    propWhere += ` AND pos.tahun_ajaran = ?`;
+    propParams.push(tahunAjaran);
+  }
+
+  const countProposal = db.prepare(`SELECT COUNT(*) as count FROM pengajuan_kegiatan p JOIN pos_anggaran pos ON p.pos_anggaran_id = pos.id ${propWhere}`).get(...propParams).count;
+  const countPending = db.prepare(`SELECT COUNT(*) as count FROM pengajuan_kegiatan p JOIN pos_anggaran pos ON p.pos_anggaran_id = pos.id ${propWhere} AND p.status IN ('MENUNGGU_REVIEW', 'MENUNGGU_PERSETUJUAN_KEPSEK')`).get(...propParams).count;
 
   return {
     total_pagu,
@@ -1274,7 +1298,7 @@ function createPengajuan({ user_id, pos_anggaran_id, nama_kegiatan, latar_belaka
   return getPengajuanById(pengajuanId);
 }
 
-function getPengajuanList(userId = null, role = null) {
+function getPengajuanList(userId = null, role = null, tahunAjaran = null) {
   let sql = `
     SELECT p.*, 
            u.nama_lengkap AS pemohon_nama, 
@@ -1289,6 +1313,7 @@ function getPengajuanList(userId = null, role = null) {
            lpj.file_nota_url AS lpj_file_nota_url,
            lpj.status_lpj AS lpj_status,
            lpj.catatan_lpj AS lpj_catatan,
+           lpj.pajak_meta AS lpj_pajak_meta,
            lpj.created_at AS lpj_created_at,
            (SELECT COUNT(*) FROM lpj_nota_items WHERE lpj_id = lpj.id) AS lpj_nota_count
     FROM pengajuan_kegiatan p
@@ -1303,6 +1328,10 @@ function getPengajuanList(userId = null, role = null) {
   if (role === 'GURU' && userId) {
     sql += ` AND p.user_id = ? `;
     params.push(userId);
+  }
+  if (tahunAjaran && tahunAjaran !== 'ALL') {
+    sql += ` AND pos.tahun_ajaran = ? `;
+    params.push(tahunAjaran);
   }
 
   sql += ` ORDER BY p.id DESC `;
@@ -1840,7 +1869,8 @@ function submitLpjByGuru({
   jasa_teks_perjanjian = '',
   jasa_file_perjanjian_url = null,
   barang_meta = null,
-  komponen_laporan = null
+  komponen_laporan = null,
+  pajak_meta = null
 }) {
   const proposal = getPengajuanById(pengajuan_id);
   if (!proposal) {
@@ -1882,13 +1912,16 @@ function submitLpjByGuru({
   const finalKomponenLaporan = komponen_laporan
     ? (typeof komponen_laporan === 'string' ? komponen_laporan : JSON.stringify(komponen_laporan))
     : null;
+  const finalPajakMeta = pajak_meta
+    ? (typeof pajak_meta === 'string' ? pajak_meta : JSON.stringify(pajak_meta))
+    : null;
 
   const danaCair = proposal.total_dana_disetujui;
   const sisaPengembalian = Math.max(0, danaCair - belanjaRiil);
 
   // Periksa apakah LPJ sebelumnya sudah pernah dibuat
   const existingLpj = db.prepare(`
-    SELECT id, file_nota_url, tanggal_laporan, jasa_file_perjanjian_url, barang_meta, komponen_laporan FROM lpj_pertanggungjawaban WHERE pengajuan_id = ?
+    SELECT id, file_nota_url, tanggal_laporan, jasa_file_perjanjian_url, barang_meta, komponen_laporan, pajak_meta FROM lpj_pertanggungjawaban WHERE pengajuan_id = ?
   `).get(pengajuan_id);
 
   // Cari file URL utama (dari file_nota_url, atau nota item pertama yang memiliki file, atau data lama)
@@ -1902,6 +1935,7 @@ function submitLpjByGuru({
   const finalPerjanjianUrl = jasa_file_perjanjian_url || (existingLpj ? existingLpj.jasa_file_perjanjian_url : null);
   const savedBarangMeta = finalBarangMeta !== null ? finalBarangMeta : (existingLpj ? existingLpj.barang_meta : null);
   const savedKomponenLaporan = finalKomponenLaporan !== null ? finalKomponenLaporan : (existingLpj ? existingLpj.komponen_laporan : null);
+  const savedPajakMeta = finalPajakMeta !== null ? finalPajakMeta : (existingLpj ? existingLpj.pajak_meta : null);
   const targetStatusLpj = is_draft ? 'DRAFT' : 'MENUNGGU_VERIFIKASI';
 
   let lpjId = null;
@@ -1932,6 +1966,7 @@ function submitLpjByGuru({
           jasa_file_perjanjian_url = ?,
           barang_meta = ?,
           komponen_laporan = ?,
+          pajak_meta = ?,
           created_at = datetime('now', 'localtime')
       WHERE id = ?
     `).run(
@@ -1941,7 +1976,7 @@ function submitLpjByGuru({
       finalTanggalLaporan, targetStatusLpj,
       template_laporan || 'KEGIATAN', jasa_no_kode || '', jasa_kode_rekening || '',
       jasa_untuk_pembayaran || '', jasa_penerima_nama || '', jasa_teks_perjanjian || '',
-      finalPerjanjianUrl, savedBarangMeta, savedKomponenLaporan,
+      finalPerjanjianUrl, savedBarangMeta, savedKomponenLaporan, savedPajakMeta,
       lpjId
     );
   } else {
@@ -1951,8 +1986,8 @@ function submitLpjByGuru({
         file_nota_url, file_daftar_hadir_url, catatan_lpj, tujuan_kegiatan, tempat_pelaksanaan, jumlah_peserta,
         resume_hasil, kendala, solusi_tindak_lanjut, tanggal_laporan, status_lpj,
         template_laporan, jasa_no_kode, jasa_kode_rekening, jasa_untuk_pembayaran,
-        jasa_penerima_nama, jasa_teks_perjanjian, jasa_file_perjanjian_url, barang_meta, komponen_laporan
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        jasa_penerima_nama, jasa_teks_perjanjian, jasa_file_perjanjian_url, barang_meta, komponen_laporan, pajak_meta
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       pengajuan_id, danaCair, belanjaRiil, sisaPengembalian, finalFileUrl, file_daftar_hadir_url || null, catatan_lpj || '',
       tujuan_kegiatan || '', tempat_pelaksanaan || '', jumlah_peserta || '',
@@ -1960,7 +1995,7 @@ function submitLpjByGuru({
       finalTanggalLaporan, targetStatusLpj,
       template_laporan || 'KEGIATAN', jasa_no_kode || '', jasa_kode_rekening || '',
       jasa_untuk_pembayaran || '', jasa_penerima_nama || '', jasa_teks_perjanjian || '',
-      finalPerjanjianUrl, savedBarangMeta, savedKomponenLaporan
+      finalPerjanjianUrl, savedBarangMeta, savedKomponenLaporan, savedPajakMeta
     );
     lpjId = insertLpjRes.lastInsertRowid;
   }
@@ -2356,6 +2391,201 @@ function deletePosAnggaran(id, user) {
   return { success: true, message: `Pos anggaran "${pos.nama_pos}" berhasil dihapus.` };
 }
 
+// ==========================================================================
+// BUKU KAS UMUM (BKU) & MULTI-TAHUN ANGGARAN
+// ==========================================================================
+function getBukuKasUmum({ bulan = '', tahun_ajaran = '' } = {}) {
+  let sql = `
+    SELECT p.id, p.nomor_surat_ajuan, p.nomor_kode_kwitansi, p.nama_kegiatan, p.bidang_kegiatan,
+           p.status, p.total_dana_disetujui, p.tanggal_pencairan, p.metode_pencairan,
+           pos.kode_rekening, pos.nama_pos, pos.tahun_ajaran,
+           u.nama_lengkap AS pemohon_nama,
+           lpj.total_dana_cair, lpj.total_belanja_riil, lpj.sisa_pengembalian_dana,
+           lpj.tanggal_laporan, lpj.status_lpj, lpj.pajak_meta
+    FROM pengajuan_kegiatan p
+    JOIN pos_anggaran pos ON p.pos_anggaran_id = pos.id
+    JOIN users u ON p.user_id = u.id
+    LEFT JOIN lpj_pertanggungjawaban lpj ON lpj.pengajuan_id = p.id
+    WHERE (p.is_deleted = 0 OR p.is_deleted IS NULL)
+      AND p.status IN ('DICAIRKAN', 'MENUNGGU_VERIFIKASI_LPJ', 'SELESAI')
+  `;
+  const params = [];
+  if (tahun_ajaran && tahun_ajaran !== 'ALL') {
+    sql += ` AND pos.tahun_ajaran = ?`;
+    params.push(tahun_ajaran);
+  }
+  sql += ` ORDER BY COALESCE(p.tanggal_pencairan, p.created_at) ASC, p.id ASC`;
+
+  const rows = db.prepare(sql).all(...params);
+  const rawEntries = [];
+
+  for (const r of rows) {
+    const tglCair = (r.tanggal_pencairan || '').slice(0, 10);
+    const danaCair = Number(r.total_dana_disetujui || r.total_dana_cair || 0);
+    const noBukti = r.nomor_kode_kwitansi ? `Kw.${r.nomor_kode_kwitansi} / ${r.nomor_surat_ajuan}` : r.nomor_surat_ajuan;
+
+    rawEntries.push({
+      tanggal: tglCair || '-',
+      no_bukti: noBukti,
+      kode_rekening: r.kode_rekening || '-',
+      uraian: `Pencairan Kas: ${r.nama_kegiatan} (${r.pemohon_nama})`,
+      jenis: 'PENCAIRAN',
+      penerimaan: 0,
+      pengeluaran: danaCair,
+      pajak: 0,
+      status: r.status
+    });
+
+    if (r.status === 'SELESAI' && Number(r.sisa_pengembalian_dana) > 0) {
+      const tglLpj = (r.tanggal_laporan || tglCair || '').slice(0, 10);
+      rawEntries.push({
+        tanggal: tglLpj || '-',
+        no_bukti: r.nomor_surat_ajuan,
+        kode_rekening: r.kode_rekening || '-',
+        uraian: `Pengembalian Sisa Kas LPJ: ${r.nama_kegiatan}`,
+        jenis: 'PENGEMBALIAN',
+        penerimaan: Number(r.sisa_pengembalian_dana) || 0,
+        pengeluaran: 0,
+        pajak: 0,
+        status: r.status
+      });
+    }
+
+    if (r.pajak_meta) {
+      try {
+        const pm = typeof r.pajak_meta === 'string' ? JSON.parse(r.pajak_meta) : r.pajak_meta;
+        const totalPajak = Number(pm.total_pajak || 0);
+        if (totalPajak > 0) {
+          const tglPajak = (r.tanggal_laporan || tglCair || '').slice(0, 10);
+          rawEntries.push({
+            tanggal: tglPajak || '-',
+            no_bukti: pm.ntpn_kode_billing || r.nomor_surat_ajuan,
+            kode_rekening: r.kode_rekening || '-',
+            uraian: `Pungutan/Setor Pajak (${pm.status_setor || 'BELUM_SETOR'}): ${r.nama_kegiatan}`,
+            jenis: 'PAJAK',
+            penerimaan: 0,
+            pengeluaran: 0,
+            pajak: totalPajak,
+            status_pajak: pm.status_setor || 'BELUM_SETOR',
+            status: r.status
+          });
+        }
+      } catch (_) {}
+    }
+  }
+
+  // Filter bulan (format YYYY-MM) jika dipilih
+  const filteredEntries = bulan
+    ? rawEntries.filter(e => String(e.tanggal || '').startsWith(bulan))
+    : rawEntries;
+
+  // Hitung saldo kas berjalan (dari pagu awal atau net mutasi)
+  let totalPaguQuery = 'SELECT COALESCE(SUM(pagu_awal), 0) AS total FROM pos_anggaran';
+  const paguParams = [];
+  if (tahun_ajaran && tahun_ajaran !== 'ALL') {
+    totalPaguQuery += ' WHERE tahun_ajaran = ?';
+    paguParams.push(tahun_ajaran);
+  }
+  const totalPagu = db.prepare(totalPaguQuery).get(...paguParams).total || 0;
+
+  let runningSaldo = totalPagu;
+  let totalPenerimaan = 0;
+  let totalPengeluaran = 0;
+  let totalPajak = 0;
+
+  // Hitung saldo sebelum bulan filter jika filter bulan aktif
+  if (bulan) {
+    rawEntries
+      .filter(e => String(e.tanggal || '') < bulan)
+      .forEach(e => {
+        runningSaldo += (e.penerimaan - e.pengeluaran);
+      });
+  }
+
+  const saldoAwalPeriode = runningSaldo;
+  const entries = filteredEntries.map((e, idx) => {
+    runningSaldo += (e.penerimaan - e.pengeluaran);
+    totalPenerimaan += e.penerimaan;
+    totalPengeluaran += e.pengeluaran;
+    totalPajak += e.pajak;
+    return {
+      no: idx + 1,
+      ...e,
+      saldo: runningSaldo
+    };
+  });
+
+  return {
+    entries,
+    summary: {
+      total_pagu: totalPagu,
+      saldo_awal: saldoAwalPeriode,
+      total_penerimaan: totalPenerimaan,
+      total_pengeluaran: totalPengeluaran,
+      total_pajak: totalPajak,
+      saldo_akhir: runningSaldo
+    }
+  };
+}
+
+function getAvailableTahunAjaran() {
+  const rows = db.prepare("SELECT DISTINCT tahun_ajaran FROM pos_anggaran WHERE tahun_ajaran IS NOT NULL AND tahun_ajaran != '' ORDER BY tahun_ajaran DESC").all();
+  const list = rows.map(r => r.tahun_ajaran);
+  const sch = getPengaturanSekolahMap();
+  const active = sch.tahun_ajaran_aktif || list[0] || '2026/2027';
+  if (!list.includes(active)) list.unshift(active);
+  return { active, list };
+}
+
+function clonePosAnggaranToTahunBaru({ from_tahun, to_tahun, callerUser }) {
+  const src = String(from_tahun || '').trim();
+  const dst = String(to_tahun || '').trim();
+  if (!src || !dst) throw new Error('Tahun asal dan tahun tujuan wajib diisi.');
+  if (src === dst) throw new Error('Tahun ajaran tujuan harus berbeda dari tahun asal.');
+
+  const existingDst = db.prepare('SELECT COUNT(*) AS cnt FROM pos_anggaran WHERE tahun_ajaran = ?').get(dst).cnt;
+  if (existingDst > 0) {
+    throw new Error(`Tahun ajaran ${dst} sudah memiliki ${existingDst} pos anggaran.`);
+  }
+
+  const srcRows = db.prepare('SELECT * FROM pos_anggaran WHERE tahun_ajaran = ? ORDER BY id ASC').all(src);
+  if (srcRows.length === 0) {
+    throw new Error(`Tidak ditemukan pos anggaran pada tahun ajaran ${src}.`);
+  }
+
+  const insertStmt = db.prepare(`
+    INSERT INTO pos_anggaran (
+      no_kelompok, kode_kelompok, nama_kelompok, kode_rekening, snp, program_induk, nama_pos,
+      tahun_ajaran, volume, satuan, tarif_harga, pagu_awal, total_terserap, pagu_tercadangkan, keterangan
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)
+  `);
+
+  db.exec('BEGIN');
+  try {
+    for (const r of srcRows) {
+      insertStmt.run(
+        r.no_kelompok, r.kode_kelompok, r.nama_kelompok, r.kode_rekening, r.snp, r.program_induk, r.nama_pos,
+        dst, r.volume, r.satuan, r.tarif_harga, r.pagu_awal, r.keterangan
+      );
+    }
+    db.prepare("UPDATE pengaturan_sekolah SET nilai = ?, updated_at = datetime('now', 'localtime') WHERE kunci = 'tahun_ajaran_aktif'").run(dst);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  if (callerUser) {
+    logSystemActivity({
+      user_id: callerUser.id,
+      tipe_aksi: 'PAGU',
+      aktivitas: `TUTUP BUKU / BUKA TAHUN BARU: ${srcRows.length} pos anggaran disalin dari ${src} ke ${dst} dan diaktifkan oleh ${callerUser.nama_lengkap}.`
+    });
+  }
+
+  return { success: true, count: srcRows.length, tahun_ajaran_aktif: dst };
+}
+
 module.exports = {
   db,
   initDatabase,
@@ -2380,6 +2610,9 @@ module.exports = {
   updatePosAnggaran,
   deletePosAnggaran,
   importRkasFromExcel,
+  getBukuKasUmum,
+  getAvailableTahunAjaran,
+  clonePosAnggaranToTahunBaru,
   getAllUsers,
   getGuruAccountsList,
   getUserStats,
