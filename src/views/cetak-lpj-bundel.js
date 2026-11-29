@@ -998,11 +998,8 @@ function renderCetakLpjBundel({ proposal, qrDataUrl = '', hostUrl = '' }) {
   <!-- Top Toolbar (Hidden on Print) Standar Model Cetak SMAN 1 Gianyar -->
   <div class="no-print-toolbar">
     <div>
-      <div style="display: flex; align-items: center; gap: 8px;">
-        <span style="background: #ef4444; color: #ffffff; font-size: 0.68rem; font-weight: 800; padding: 2px 8px; border-radius: 4px; letter-spacing: 0.8px;">MODE DEMO</span>
-        <div style="font-weight: 800; font-size: 1rem; color: #0f172a;">Pratinjau Bundel Laporan Kegiatan &amp; Keuangan (Standar Cetak A4)</div>
-      </div>
-      <div style="font-size: 0.8rem; color: #dc2626; font-weight: 600; margin-top: 2px;">Dokumen simulasi uji coba internal SMA Negeri 1 Gianyar (Belum berlaku definitif)</div>
+      <div style="font-weight: 800; font-size: 1rem; color: #0f172a;">Pratinjau Bundel Laporan Kegiatan &amp; Keuangan (Standar Cetak A4)</div>
+      <div style="font-size: 0.8rem; color: #475569; font-weight: 500; margin-top: 2px;">Dokumen Resmi SMA Negeri 1 Gianyar — Siap Cetak A4</div>
     </div>
     <div style="display: flex; gap: 10px;">
       <a href="/" class="btn-toolbar btn-secondary">

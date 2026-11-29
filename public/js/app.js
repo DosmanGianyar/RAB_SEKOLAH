@@ -1415,16 +1415,6 @@ async function performLogin(identifier, password) {
   }
 }
 
-// 1-Click Quick Demo Login
-async function quickFillAndLogin(ident, pass) {
-  const inputIdent = document.getElementById('loginIdentifier');
-  const inputPass = document.getElementById('loginPassword');
-  if (inputIdent) inputIdent.value = ident;
-  if (inputPass) inputPass.value = pass;
-  await performLogin(ident, pass);
-}
-window.quickFillAndLogin = quickFillAndLogin;
-
 // Toggle Password Visibility
 function togglePasswordVisibility() {
   const input = document.getElementById('loginPassword');
