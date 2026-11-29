@@ -25,6 +25,7 @@ const {
   importRkasFromExcel,
   getBukuKasUmum,
   getAvailableTahunAjaran,
+  setActiveTahunAjaran,
   clonePosAnggaranToTahunBaru,
   importPosAnggaranFromRows,
   db,
@@ -751,7 +752,7 @@ app.get('/api/pos-anggaran/template-excel', requireAuth, (req, res) => {
   try {
     const tahunAktif = (req.query.tahun_ajaran && req.query.tahun_ajaran !== 'ALL')
       ? req.query.tahun_ajaran
-      : '2026/2027';
+      : '2026';
     const headers = [
       'No Kelompok',
       'Kode Kelompok',
@@ -837,7 +838,7 @@ app.post('/api/pos-anggaran/import-excel', requireAuth, uploadExcelMem.single('f
 
     const defaultTahun = (req.body.tahun_ajaran && req.body.tahun_ajaran !== 'ALL')
       ? req.body.tahun_ajaran
-      : '2026/2027';
+      : '2026';
 
     const result = importPosAnggaranFromRows({
       rows: mappedRows,
@@ -891,14 +892,14 @@ app.post('/api/pos-anggaran/sync-rkas', requireAuth, (req, res) => {
   }
 });
 
-// Add new Pos Anggaran (Hanya Kepsek, Analisis SDM, atau Admin)
+// Add new Pos Anggaran (Bendahara, Kepsek, Analisis SDM, atau Admin)
 app.post('/api/pos-anggaran', requireAuth, (req, res) => {
   try {
-    const ALLOWED_PAGU_ROLES = ['ANALISIS_SDM', 'KEPALA_SEKOLAH', 'ADMIN'];
+    const ALLOWED_PAGU_ROLES = ['BENDAHARA', 'ANALISIS_SDM', 'KEPALA_SEKOLAH', 'ADMIN'];
     if (!ALLOWED_PAGU_ROLES.includes(req.user.role)) {
       return res.status(403).json({
         success: false,
-        message: 'Akses Ditolak: Perubahan atau penambahan pagu anggaran hanya dapat dilakukan oleh Analisis SDM Aparatur dan Kepala Sekolah. Akun Bendahara dan Guru bertugas dalam pengajuan dan pengelolaan LPJ.'
+        message: 'Akses Ditolak: Perubahan atau penambahan pagu anggaran hanya dapat dilakukan oleh Bendahara, Analisis SDM Aparatur, dan Kepala Sekolah.'
       });
     }
     const {
@@ -950,14 +951,14 @@ app.post('/api/pos-anggaran', requireAuth, (req, res) => {
   }
 });
 
-// Update Pos Anggaran (Hanya Kepsek, Analisis SDM, atau Admin)
+// Update Pos Anggaran (Bendahara, Kepsek, Analisis SDM, Admin)
 app.put('/api/pos-anggaran/:id', requireAuth, (req, res) => {
   try {
-    const ALLOWED_PAGU_ROLES = ['ANALISIS_SDM', 'KEPALA_SEKOLAH', 'ADMIN'];
+    const ALLOWED_PAGU_ROLES = ['BENDAHARA', 'ANALISIS_SDM', 'KEPALA_SEKOLAH', 'ADMIN'];
     if (!ALLOWED_PAGU_ROLES.includes(req.user.role)) {
       return res.status(403).json({
         success: false,
-        message: 'Akses Ditolak: Perubahan pagu anggaran hanya dapat dilakukan oleh Analisis SDM Aparatur dan Kepala Sekolah. Akun Bendahara dan Guru bertugas dalam pengajuan dan pengelolaan LPJ.'
+        message: 'Akses Ditolak: Perubahan pagu anggaran hanya dapat dilakukan oleh Bendahara, Analisis SDM Aparatur, dan Kepala Sekolah.'
       });
     }
 
@@ -1013,14 +1014,14 @@ app.put('/api/pos-anggaran/:id', requireAuth, (req, res) => {
   }
 });
 
-// Hapus Pos Anggaran (Hanya Otoritas: ANALISIS_SDM, KEPALA_SEKOLAH, ADMIN)
+// Hapus Pos Anggaran (Bendahara, Analisis SDM, Kepsek, Admin)
 app.delete('/api/pos-anggaran/:id', requireAuth, (req, res) => {
   try {
-    const ALLOWED_DELETE_ROLES = ['ANALISIS_SDM', 'KEPALA_SEKOLAH', 'ADMIN'];
+    const ALLOWED_DELETE_ROLES = ['BENDAHARA', 'ANALISIS_SDM', 'KEPALA_SEKOLAH', 'ADMIN'];
     if (!ALLOWED_DELETE_ROLES.includes(req.user.role)) {
       return res.status(403).json({
         success: false,
-        message: 'Akses Ditolak: Hanya akun Analisis SDM, Kepala Sekolah, dan Administrator yang berhak menghapus pos anggaran.'
+        message: 'Akses Ditolak: Hanya akun Bendahara, Analisis SDM, Kepala Sekolah, dan Administrator yang berhak menghapus pos anggaran.'
       });
     }
 
@@ -1937,6 +1938,15 @@ app.post('/api/admin/tahun-ajaran/tutup-buku', requireAuth, (req, res) => {
       to_tahun: req.body.to_tahun,
       callerUser: req.user
     });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/admin/tahun-ajaran/aktifkan', requireAuth, (req, res) => {
+  try {
+    const result = setActiveTahunAjaran(req.body ? req.body.tahun : '', req.user);
     res.json(result);
   } catch (err) {
     res.status(400).json({ success: false, message: err.message });

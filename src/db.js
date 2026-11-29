@@ -164,13 +164,17 @@ function initDatabase() {
     ['sumber_dana_kuitansi', 'Dana Komite SMA N 1 Gianyar', 'Sumber dana yang dicetak pada kuitansi'],
     ['pembayar_kuitansi', 'Pembantu Bendahara Dana Pungutan Masyarakat SMA Negeri 1 Gianyar', 'Pihak pembayar pada kuitansi'],
     ['kode_rekening_default', '03.03.09.04', 'Kode rekening belanja default'],
-    ['tahun_ajaran_aktif', '2026/2027', 'Tahun ajaran aktif berjalan'],
+    ['tahun_ajaran_aktif', '2026', 'Tahun anggaran aktif berjalan'],
     ['kota_surat', 'Gianyar', 'Kota pengesahan tanda tangan dokumen'],
     ['alamat_sekolah', 'Jln. Ratna, Tegal Tugu Gianyar, Telp : (0361) 943034', 'Alamat & telepon pada kop surat'],
     ['website_sekolah', 'https://sman1-gianyar.sch.id', 'Website resmi pada kop surat'],
     ['email_sekolah', 'sman1.gianyar1963@gmail.com', 'Email resmi sekolah'],
     ['npsn_sekolah', '50102079', 'Nomor Pokok Sekolah Nasional']
   ].forEach(r => seedSekolah.run(...r));
+
+  // Normalisasi idempoten format tahun YYYY/YYYY -> YYYY (4 digit)
+  db.prepare("UPDATE pos_anggaran SET tahun_ajaran = substr(tahun_ajaran, 1, 4) WHERE tahun_ajaran LIKE '____/____'").run();
+  db.prepare("UPDATE pengaturan_sekolah SET nilai = substr(nilai, 1, 4), updated_at = datetime('now', 'localtime') WHERE kunci = 'tahun_ajaran_aktif' AND nilai LIKE '____/____'").run();
 
   // Migrasi kolom soft-delete pada pengajuan_kegiatan
   const pkCols = db.prepare('PRAGMA table_info(pengajuan_kegiatan)').all().map(x => x.name);
@@ -610,7 +614,7 @@ function importRkasFromExcel(customFilePath = null) {
           satuan: g.sat || 'tahun',
           tarif_harga: g.tarif || g.jml,
           pagu_awal: g.jml,
-          tahun_ajaran: '2026/2027',
+          tahun_ajaran: '2026',
           keterangan: 'Kelompok ' + g.no + ' • ' + snpName
         });
       } else {
@@ -627,7 +631,7 @@ function importRkasFromExcel(customFilePath = null) {
             satuan: c.sat || 'kegiatan',
             tarif_harga: c.tarif || c.jml,
             pagu_awal: c.jml,
-            tahun_ajaran: '2026/2027',
+            tahun_ajaran: '2026',
             keterangan: 'Kelompok ' + g.no + ': ' + kelompokNama
           });
         });
@@ -873,7 +877,7 @@ function createPosAnggaran({
     snp || 'Standar Proses',
     program_induk || 'Pelaksanaan Kegiatan Pembelajaran dan ekstrakurikuler',
     nama_pos,
-    tahun_ajaran || '2026/2027',
+    String(tahun_ajaran || getAvailableTahunAjaran().active || '2026').trim(),
     Number(volume) || 1,
     satuan || 'kegiatan',
     Number(tarif_harga) || Number(pagu_awal) || 0,
@@ -903,8 +907,9 @@ function updatePosAnggaran(id, {
     throw new Error('Pos anggaran tidak ditemukan.');
   }
   const tahunAktif = getAvailableTahunAjaran().active;
-  if (callerUser && callerUser.role !== 'ADMIN' && existingPos.tahun_ajaran && existingPos.tahun_ajaran !== tahunAktif) {
-    throw new Error(`Pos anggaran tahun arsip (${existingPos.tahun_ajaran}) tidak dapat diubah. Hanya tahun berjalan (${tahunAktif}) yang dapat diubah.`);
+  const isArchivePos = existingPos.tahun_ajaran && Number(existingPos.tahun_ajaran) < Number(tahunAktif);
+  if (callerUser && callerUser.role !== 'ADMIN' && isArchivePos) {
+    throw new Error(`Pos anggaran tahun arsip (${existingPos.tahun_ajaran}) tidak dapat diubah. Hanya tahun berjalan (${tahunAktif}) atau perencanaan ke depan yang dapat diubah.`);
   }
   const stmt = db.prepare(`
     UPDATE pos_anggaran
@@ -2853,7 +2858,8 @@ function deletePosAnggaran(id, user) {
     throw new Error('Pos anggaran tidak ditemukan.');
   }
   const tahunAktif = getAvailableTahunAjaran().active;
-  if (user && user.role !== 'ADMIN' && pos.tahun_ajaran && pos.tahun_ajaran !== tahunAktif) {
+  const isArchivePos = pos.tahun_ajaran && Number(pos.tahun_ajaran) < Number(tahunAktif);
+  if (user && user.role !== 'ADMIN' && isArchivePos) {
     throw new Error(`Pos anggaran tahun arsip (${pos.tahun_ajaran}) tidak dapat dihapus.`);
   }
 
@@ -3014,11 +3020,31 @@ function getBukuKasUmum({ bulan = '', tahun_ajaran = '' } = {}) {
 
 function getAvailableTahunAjaran() {
   const rows = db.prepare("SELECT DISTINCT tahun_ajaran FROM pos_anggaran WHERE tahun_ajaran IS NOT NULL AND tahun_ajaran != '' ORDER BY tahun_ajaran DESC").all();
-  const list = rows.map(r => r.tahun_ajaran);
+  const list = rows.map(r => String(r.tahun_ajaran).trim());
   const sch = getPengaturanSekolahMap();
-  const active = sch.tahun_ajaran_aktif || list[0] || '2026/2027';
-  if (!list.includes(active)) list.unshift(active);
-  return { active, list };
+  const active = String(sch.tahun_ajaran_aktif || list[0] || '2026').trim();
+  const nextYear = /^\d{4}$/.test(active) ? String(Number(active) + 1) : '';
+  if (!list.includes(active)) list.push(active);
+  if (nextYear && !list.includes(nextYear)) list.push(nextYear);
+  list.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  return { active, nextYear, list };
+}
+
+function setActiveTahunAjaran(tahun, callerUser = null) {
+  const cleanTahun = String(tahun || '').trim();
+  if (!/^\d{4}$/.test(cleanTahun)) {
+    throw new Error('Format tahun anggaran harus 4 digit angka (contoh: 2026 atau 2027).');
+  }
+  if (!callerUser || !['ANALISIS_SDM', 'KEPALA_SEKOLAH', 'ADMIN'].includes(callerUser.role)) {
+    throw new Error('Hanya Analisis SDM, Kepala Sekolah, dan Admin yang dapat mengaktifkan Tahun Anggaran berjalan.');
+  }
+  db.prepare("UPDATE pengaturan_sekolah SET nilai = ?, updated_at = datetime('now', 'localtime') WHERE kunci = 'tahun_ajaran_aktif'").run(cleanTahun);
+  logSystemActivity({
+    user_id: callerUser.id,
+    tipe_aksi: 'SISTEM',
+    aktivitas: `AKTIFKAN TAHUN ANGGARAN: Tahun anggaran berjalan diubah menjadi "${cleanTahun}" oleh ${callerUser.nama_lengkap} (${callerUser.role}).`
+  });
+  return { success: true, tahun_ajaran_aktif: cleanTahun };
 }
 
 function clonePosAnggaranToTahunBaru({ from_tahun, to_tahun, callerUser }) {
@@ -3070,7 +3096,7 @@ function clonePosAnggaranToTahunBaru({ from_tahun, to_tahun, callerUser }) {
   return { success: true, count: srcRows.length, tahun_ajaran_aktif: dst };
 }
 
-function importPosAnggaranFromRows({ rows, defaultTahunAjaran = '2026/2027', callerUser = null }) {
+function importPosAnggaranFromRows({ rows, defaultTahunAjaran = '2026', callerUser = null }) {
   if (!Array.isArray(rows) || rows.length === 0) {
     throw new Error('Data Excel kosong atau format kolom tidak sesuai.');
   }
@@ -3115,7 +3141,7 @@ function importPosAnggaranFromRows({ rows, defaultTahunAjaran = '2026/2027', cal
       const kode_rekening = String(raw.kode_rekening || '').trim();
       const snp = String(raw.snp || 'Standar Sarana & Prasarana').trim();
       const program_induk = String(raw.program_induk || nama_kelompok).trim();
-      const tahun_ajaran = String(raw.tahun_ajaran || defaultTahunAjaran || '2026/2027').trim();
+      const tahun_ajaran = String(raw.tahun_ajaran || defaultTahunAjaran || '2026').trim().replace(/^(\d{4})\/\d{4}$/, '$1');
       const volume = Math.max(1, cleanNum(raw.volume) || 1);
       const satuan = String(raw.satuan || 'Paket').trim();
       const tarif_harga = Math.max(0, cleanNum(raw.tarif_harga));
@@ -3183,6 +3209,7 @@ module.exports = {
   importRkasFromExcel,
   getBukuKasUmum,
   getAvailableTahunAjaran,
+  setActiveTahunAjaran,
   clonePosAnggaranToTahunBaru,
   importPosAnggaranFromRows,
   getAllUsers,

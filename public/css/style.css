@@ -7213,6 +7213,45 @@ body > .aksi-dd-menu { z-index: 2147483000; }
   color: #ea580c;
 }
 
+.header-year-switcher.is-planning {
+  background: #eef2ff;
+  border-color: #a5b4fc;
+  color: #3730a3;
+}
+
+.header-year-switcher.is-planning i {
+  color: #4f46e5;
+}
+
+.planning-year-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: #eef2ff;
+  border: 1.5px solid #a5b4fc;
+  color: #312e81;
+  border-radius: 12px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  font-size: 0.82rem;
+}
+
+.planning-year-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 240px;
+}
+
+.planning-year-banner-left i {
+  font-size: 1.15rem;
+  color: #4f46e5;
+  flex-shrink: 0;
+}
+
 .archive-year-banner {
   display: flex;
   align-items: center;
