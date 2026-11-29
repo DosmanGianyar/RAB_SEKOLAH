@@ -7141,3 +7141,87 @@ body > .aksi-dd-menu { z-index: 2147483000; }
   font-weight: 700;
   color: #0f172a;
 }
+
+/* ==========================================================================
+   PEMILIH TAHUN ANGGARAN GLOBAL (POJOK KANAN ATAS) & BANNER MODE ARSIP
+   ========================================================================== */
+.header-year-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  padding: 5px 9px;
+  border-radius: 8px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  transition: all 0.15s ease;
+}
+
+.header-year-switcher i {
+  font-size: 0.95rem;
+  color: #059669;
+  flex-shrink: 0;
+}
+
+.header-year-switcher select {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-weight: 800;
+  font-size: 0.76rem;
+  font-family: inherit;
+  cursor: pointer;
+  outline: none;
+  padding-right: 2px;
+}
+
+.header-year-switcher.is-archive {
+  background: #fff7ed;
+  border-color: #fdba74;
+  color: #9a3412;
+}
+
+.header-year-switcher.is-archive i {
+  color: #ea580c;
+}
+
+.archive-year-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: #fffbeb;
+  border: 1.5px solid #fcd34d;
+  color: #92400e;
+  border-radius: 12px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  font-size: 0.82rem;
+}
+
+.archive-year-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 240px;
+}
+
+.archive-year-banner-left i {
+  font-size: 1.15rem;
+  color: #d97706;
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .header-year-switcher {
+    padding: 4px 6px;
+  }
+  .header-year-switcher select {
+    font-size: 0.72rem;
+    max-width: 112px;
+  }
+}

@@ -899,6 +899,7 @@ function showLoginScreen() {
   currentUser = null;
   pending2faChallengeToken = null;
   is2faRecoveryMode = false;
+  activeGlobalTahunAjaran = '';
   const loginScreen = document.getElementById('appLoginScreen');
   const appShell = document.getElementById('appAuthenticatedShell');
   if (loginScreen) loginScreen.style.display = 'flex';
@@ -977,6 +978,13 @@ function updateRolePermissionsUI(user) {
     btnKelolaAkunGuru.style.display = canManageGuru ? 'inline-flex' : 'none';
   }
 
+  // Hak Akses Buku Kas Umum (BKU): Khusus Bendahara, Analisis SDM, Kepsek, Admin (Guru tidak melihat arus kas sekolah)
+  const canViewBku = user && ['BENDAHARA', 'ANALISIS_SDM', 'KEPALA_SEKOLAH', 'ADMIN'].includes(user.role);
+  const btnHomeBku = document.getElementById('btnHomeBku');
+  if (btnHomeBku) btnHomeBku.style.display = canViewBku ? 'inline-flex' : 'none';
+  const btnLaporanBku = document.getElementById('btnLaporanBku');
+  if (btnLaporanBku) btnLaporanBku.style.display = canViewBku ? 'inline-flex' : 'none';
+
   // Hak Akses Log Aktivitas & Audit Pengawasan (Khusus Analisis SDM & Kepsek & Admin)
   const canViewAudit = user && ['ANALISIS_SDM', 'KEPALA_SEKOLAH', 'ADMIN'].includes(user.role);
   const btnDashboardAudit = document.getElementById('btnDashboardAuditLog');
@@ -990,6 +998,9 @@ function updateRolePermissionsUI(user) {
 
   if (canManageGuru) {
     loadGuruStats();
+  }
+  if (typeof applyTahunAjaranUIState === 'function') {
+    applyTahunAjaranUIState();
   }
 }
 
@@ -2240,41 +2251,137 @@ function startIdleSecurityMonitor() {
 }
 
 // --- 3. Financial Summary Stats & Pos Anggaran ---
-let activeGlobalTahunAjaran = 'ALL';
+let activeGlobalTahunAjaran = '';
+let serverActiveTahunAjaran = '2026/2027';
+
+function isViewingArchiveYear() {
+  return Boolean(
+    activeGlobalTahunAjaran &&
+    activeGlobalTahunAjaran !== 'ALL' &&
+    serverActiveTahunAjaran &&
+    activeGlobalTahunAjaran !== serverActiveTahunAjaran
+  );
+}
+
+function applyTahunAjaranUIState() {
+  const archive = isViewingArchiveYear();
+  const isAdmin = currentUser && currentUser.role === 'ADMIN';
+  const isGuru = currentUser && currentUser.role === 'GURU';
+  const labelText = activeGlobalTahunAjaran === 'ALL'
+    ? 'Semua Tahun'
+    : (activeGlobalTahunAjaran || serverActiveTahunAjaran);
+
+  const wrap = document.getElementById('headerTahunAjaranWrap');
+  if (wrap) {
+    wrap.classList.toggle('is-archive', archive);
+  }
+  const homeDisp = document.getElementById('homeTahunAjaranDisplay');
+  if (homeDisp) {
+    homeDisp.textContent = archive ? `${labelText} (Arsip)` : `${labelText} (Berjalan)`;
+  }
+
+  const banner = document.getElementById('archiveYearBanner');
+  const bannerLabel = document.getElementById('archiveYearLabel');
+  if (banner) {
+    banner.style.display = archive ? 'flex' : 'none';
+  }
+  if (bannerLabel) {
+    bannerLabel.textContent = activeGlobalTahunAjaran || '';
+  }
+
+  const ajukanNotice = document.getElementById('ajukanArchiveNotice');
+  if (ajukanNotice) {
+    ajukanNotice.style.display = archive ? 'block' : 'none';
+  }
+  const submitRabBtn = document.querySelector('#formPengajuanRab button[type="submit"]');
+  if (submitRabBtn) {
+    submitRabBtn.disabled = archive;
+    submitRabBtn.title = archive ? 'Tidak dapat membuat pengajuan pada tahun arsip' : '';
+  }
+
+  // Kunci tombol tambah/import pagu saat melihat tahun arsip (kecuali Admin)
+  const canManagePagu = currentUser && ['ANALISIS_SDM', 'KEPALA_SEKOLAH', 'ADMIN'].includes(currentUser.role);
+  const canImportPagu = currentUser && ['ANALISIS_SDM', 'KEPALA_SEKOLAH', 'BENDAHARA', 'ADMIN'].includes(currentUser.role);
+  const lockPaguMutations = archive && !isAdmin;
+
+  const btnAddPos = document.getElementById('btnAddPos');
+  if (btnAddPos) btnAddPos.style.display = (canManagePagu && !lockPaguMutations) ? 'inline-flex' : 'none';
+  const btnSyncRkas = document.getElementById('btnSyncRkas');
+  if (btnSyncRkas) btnSyncRkas.style.display = (canManagePagu && !lockPaguMutations) ? 'inline-flex' : 'none';
+  const paguWrap = document.getElementById('paguManageDropdownWrap');
+  if (paguWrap) paguWrap.style.display = (canImportPagu && !lockPaguMutations) ? 'inline-block' : 'none';
+
+  // Sinkronkan link cetak & ekspor ke tahun aktif terpilih
+  const qs = (activeGlobalTahunAjaran && activeGlobalTahunAjaran !== 'ALL')
+    ? `?tahun_ajaran=${encodeURIComponent(activeGlobalTahunAjaran)}` : '';
+  const btnCetakRkas = document.getElementById('btnCetakRkasPdf');
+  if (btnCetakRkas) btnCetakRkas.href = `/cetak/rkas${qs}`;
+  const btnExpRkas = document.getElementById('btnExportRkasExcel');
+  if (btnExpRkas) btnExpRkas.href = `/api/export/rkas/excel${qs}`;
+  const btnExpLpj = document.getElementById('btnExportLpjExcel');
+  if (btnExpLpj) btnExpLpj.href = `/api/export/lpj/excel${qs}`;
+}
+window.applyTahunAjaranUIState = applyTahunAjaranUIState;
 
 async function loadTahunAjaranOptions() {
   try {
     const res = await fetch('/api/tahun-ajaran');
     const data = await res.json();
     if (!data.success) return;
+
+    serverActiveTahunAjaran = data.active || '2026/2027';
+    const isNonGuru = currentUser && ['BENDAHARA', 'ANALISIS_SDM', 'KEPALA_SEKOLAH', 'ADMIN'].includes(currentUser.role);
+
+    if (!activeGlobalTahunAjaran || (!isNonGuru && activeGlobalTahunAjaran === 'ALL')) {
+      activeGlobalTahunAjaran = serverActiveTahunAjaran;
+    }
+
     const sel = document.getElementById('globalTahunAjaranSelect');
     if (sel) {
-      sel.innerHTML = `<option value="ALL">Semua Tahun</option>` +
-        (data.list || []).map(t => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
-      if (activeGlobalTahunAjaran === 'ALL' && data.active) {
-        activeGlobalTahunAjaran = data.active;
-      }
+      const yearsHtml = (data.list || []).map(t => {
+        const isCurrent = t === serverActiveTahunAjaran;
+        const label = isCurrent ? `${t} (Berjalan)` : `${t} (Arsip)`;
+        return `<option value="${escapeHtml(t)}">${escapeHtml(label)}</option>`;
+      }).join('');
+      const allHtml = isNonGuru ? `<option value="ALL">Semua Tahun</option>` : '';
+      sel.innerHTML = yearsHtml + allHtml;
       sel.value = activeGlobalTahunAjaran;
     }
+
     const selBku = document.getElementById('bkuFilterTahun');
     if (selBku) {
-      selBku.innerHTML = `<option value="ALL">Semua Tahun</option>` +
-        (data.list || []).map(t => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
+      selBku.innerHTML = (data.list || []).map(t => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('') + `<option value="ALL">Semua Tahun</option>`;
       selBku.value = activeGlobalTahunAjaran;
     }
+
     const selAsal = document.getElementById('selectTahunAsal');
     if (selAsal) {
       selAsal.innerHTML = (data.list || []).map(t => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
-      if (data.active) selAsal.value = data.active;
+      selAsal.value = serverActiveTahunAjaran;
     }
+
+    applyTahunAjaranUIState();
   } catch (_) {}
 }
 
 async function changeGlobalTahunAjaran(val) {
-  activeGlobalTahunAjaran = val || 'ALL';
+  activeGlobalTahunAjaran = val || serverActiveTahunAjaran;
+  const selBku = document.getElementById('bkuFilterTahun');
+  if (selBku) selBku.value = activeGlobalTahunAjaran;
+  applyTahunAjaranUIState();
   await Promise.all([loadSummaryStats(), loadPosAnggaran(), loadProposalsList()]);
 }
 window.changeGlobalTahunAjaran = changeGlobalTahunAjaran;
+
+async function resetToActiveTahunAjaran() {
+  const sel = document.getElementById('globalTahunAjaranSelect');
+  if (sel) sel.value = serverActiveTahunAjaran;
+  await changeGlobalTahunAjaran(serverActiveTahunAjaran);
+  if (typeof showNotification === 'function') {
+    showNotification(`Kembali ke Tahun Anggaran berjalan (${serverActiveTahunAjaran}).`);
+  }
+}
+window.resetToActiveTahunAjaran = resetToActiveTahunAjaran;
 
 async function loadSummaryStats() {
   try {

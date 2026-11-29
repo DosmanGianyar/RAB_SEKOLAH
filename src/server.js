@@ -734,9 +734,9 @@ app.get('/api/audit-logs', requireAuth, (req, res) => {
   }
 });
 
-// Summary overview stats (Wajib Login)
+// Summary overview stats (Wajib Login, disesuaikan per peran & tahun)
 app.get('/api/summary', requireAuth, (req, res) => {
-  const summary = getSystemSummary(req.query.tahun_ajaran);
+  const summary = getSystemSummary(req.query.tahun_ajaran, req.user);
   res.json({ success: true, summary });
 });
 
@@ -993,7 +993,7 @@ app.put('/api/pos-anggaran/:id', requireAuth, (req, res) => {
       no_kelompok,
       kode_kelompok,
       nama_kelompok
-    });
+    }, req.user);
 
     const { ip, ua } = getClientMeta(req);
     const selisihPagu = (oldPos && Number(oldPos.pagu_awal) !== Number(updated.pagu_awal))
@@ -1426,8 +1426,9 @@ app.get('/cetak/rkas', (req, res) => {
     if (!req.user) {
       return res.status(401).send(LOGIN_REQUIRED_HTML);
     }
-    const posList = getPosAnggaranList();
-    const summary = getSystemSummary();
+    const tahun = req.query.tahun_ajaran || null;
+    const posList = getPosAnggaranList(null, tahun);
+    const summary = getSystemSummary(tahun, req.user);
     const html = renderCetakRkas({ posList, summary });
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(html);
@@ -1445,8 +1446,9 @@ app.get('/kop-surat', (req, res) => {
 // 2. Ekspor Data Buku Besar RKAS ke Format Excel (.xlsx)
 app.get('/api/export/rkas/excel', requireAuth, (req, res) => {
   try {
-    const list = getPosAnggaranList();
-    const summary = getSystemSummary();
+    const tahun = req.query.tahun_ajaran || null;
+    const list = getPosAnggaranList(null, tahun);
+    const summary = getSystemSummary(tahun, req.user);
 
     const dataRows = list.map((item, idx) => {
       let trafficLabel = 'AMAN';
@@ -1529,7 +1531,8 @@ app.get('/api/export/lpj/excel', requireAuth, (req, res) => {
   try {
     const userId = req.user ? req.user.id : null;
     const role = req.user ? req.user.role : null;
-    const list = getPengajuanList(userId, role);
+    const tahun = req.query.tahun_ajaran || null;
+    const list = getPengajuanList(userId, role, tahun);
 
     // Filter kegiatan yang minimal sudah dicairkan atau memiliki data LPJ
     const lpjList = list.filter(p => 
@@ -1883,8 +1886,12 @@ app.use((err, req, res, next) => {
 });
 
 // Route BKU, Tahun Ajaran, & Backup DB (harus sebelum fallback SPA)
+const ALLOWED_BKU_ROLES = ['BENDAHARA', 'ANALISIS_SDM', 'KEPALA_SEKOLAH', 'ADMIN'];
 app.get('/api/bku', requireAuth, (req, res) => {
   try {
+    if (!ALLOWED_BKU_ROLES.includes(req.user.role)) {
+      return res.status(403).json({ success: false, message: 'Akses Ditolak: Buku Kas Umum (BKU) hanya dapat dilihat oleh Bendahara, Analisis SDM, dan Kepala Sekolah.' });
+    }
     const bku = getBukuKasUmum({
       bulan: req.query.bulan || '',
       tahun_ajaran: req.query.tahun_ajaran || ''
@@ -1897,6 +1904,9 @@ app.get('/api/bku', requireAuth, (req, res) => {
 
 app.get('/cetak-bku', requireAuth, (req, res) => {
   try {
+    if (!ALLOWED_BKU_ROLES.includes(req.user.role)) {
+      return res.status(403).send('<h2 style="font-family:sans-serif; text-align:center; margin-top:50px; color:#e11d48;">Akses Ditolak: Buku Kas Umum hanya dapat diakses oleh Bendahara dan Pimpinan.</h2>');
+    }
     const bulan = req.query.bulan || '';
     const tahun_ajaran = req.query.tahun_ajaran || '';
     const bku = getBukuKasUmum({ bulan, tahun_ajaran });

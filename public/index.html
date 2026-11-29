@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="/libs/tabler/css/tabler.min.css">
   <link rel="stylesheet" href="/libs/tabler-icons/tabler-icons.min.css">
   <link rel="stylesheet" href="/libs/summernote/summernote-lite.min.css">
-  <link rel="stylesheet" href="/css/style.css?v=3.0.10">
+  <link rel="stylesheet" href="/css/style.css?v=3.0.11">
 </head>
 <body>
 
@@ -166,8 +166,16 @@
           </button>
         </nav>
 
-        <!-- User Profile Pill, Pintasan, Pengaturan & Tombol Logout -->
-        <div style="display: flex; align-items: center; gap: 6px;">
+        <!-- Tahun Anggaran, Pintasan, Pengaturan, Profil & Logout -->
+        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;">
+          <!-- Pemilih Tahun Anggaran Global (Pojok Kanan Atas - Semua Akun) -->
+          <div class="header-year-switcher" id="headerTahunAjaranWrap" title="Pilih Tahun Anggaran (Default: Tahun Berjalan)">
+            <i class="ti ti-calendar-event"></i>
+            <select id="globalTahunAjaranSelect" onchange="changeGlobalTahunAjaran(this.value)" aria-label="Pilih Tahun Anggaran">
+              <option value="2026/2027">2026/2027</option>
+            </select>
+          </div>
+
           <!-- Tombol Pintasan Cepat (Ctrl+K) -->
           <button type="button" class="btn-header-shortcut" id="btnCommandPalette" onclick="openCommandPalette()" title="Pintasan Cepat &amp; Pencarian (Ctrl+K)">
             <i class="ti ti-command" style="font-size: 0.95rem;"></i>
@@ -244,6 +252,17 @@
   <!-- Main Content Container -->
   <main class="container" style="margin-top: 14px;">
 
+    <!-- Banner Mode Arsip (Otomatis Tampil Saat Melihat Tahun Lalu) -->
+    <div id="archiveYearBanner" class="archive-year-banner" style="display: none;">
+      <div class="archive-year-banner-left">
+        <i class="ti ti-archive"></i>
+        <span><strong>Mode Arsip Tahun Anggaran <span id="archiveYearLabel">-</span></strong> — Tampilan hanya-baca (audit &amp; cetak histori). Pengajuan &amp; edit pagu baru hanya pada tahun berjalan.</span>
+      </div>
+      <button type="button" class="btn btn-warning btn-sm" onclick="resetToActiveTahunAjaran()" style="white-space: nowrap;">
+        <i class="ti ti-arrow-back-up"></i> Kembali ke Tahun Berjalan
+      </button>
+    </div>
+
     <!-- ============================================================== -->
     <!-- VIEW 0: DASHBOARD UTAMA SAMBUTAN RESMI & STATISTIK ANGGARAN    -->
     <!-- ============================================================== -->
@@ -262,10 +281,7 @@
           </p>
           <div class="home-hero-meta">
             <span class="home-meta-pill">
-              <i class="ti ti-calendar-event"></i> Tahun Ajaran:
-              <select id="globalTahunAjaranSelect" onchange="changeGlobalTahunAjaran(this.value)" style="border:none; background:transparent; font-weight:800; color:#0f172a; cursor:pointer; outline:none; padding:0 2px;">
-                <option value="2026/2027">2026/2027</option>
-              </select>
+              <i class="ti ti-calendar-event"></i> Tahun Aktif Tampilan: <strong id="homeTahunAjaranDisplay">2026/2027</strong>
             </span>
             <span class="home-meta-pill">
               <i class="ti ti-shield-check"></i> Hak Akses: <strong id="homeUserRole">GURU PEMBINA</strong>
@@ -287,7 +303,7 @@
             <button type="button" class="btn btn-outline-primary btn-sm" onclick="switchView('verifikasi')">
               <i class="ti ti-checklist"></i> Pantau Usulan &amp; Persetujuan
             </button>
-            <button type="button" class="btn btn-outline-secondary btn-sm" onclick="openModalBku()">
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="btnHomeBku" onclick="openModalBku()">
               <i class="ti ti-book"></i> Buku Kas Umum (BKU)
             </button>
           </div>
@@ -733,11 +749,11 @@
             </div>
           </div>
           <div class="rkas-download-actions">
-            <a href="/cetak/rkas" target="_blank" class="btn btn-secondary btn-download-pdf" title="Lihat pratinjau & simpan format PDF resmi A4 Landscape">
+            <a href="/cetak/rkas" target="_blank" id="btnCetakRkasPdf" class="btn btn-secondary btn-download-pdf" title="Lihat pratinjau & simpan format PDF resmi A4 Landscape">
               <i class="ti ti-file-type-pdf" style="color: #dc2626; font-size: 1.15rem;"></i>
               <span>Unduh Format PDF</span>
             </a>
-            <a href="/api/export/rkas/excel" class="btn btn-primary btn-download-excel" title="Unduh data buku besar ke file Microsoft Excel">
+            <a href="/api/export/rkas/excel" id="btnExportRkasExcel" class="btn btn-primary btn-download-excel" title="Unduh data buku besar ke file Microsoft Excel">
               <i class="ti ti-file-spreadsheet" style="font-size: 1.15rem;"></i>
               <span>Unduh Excel (.xlsx)</span>
             </a>
@@ -763,6 +779,10 @@
               <i class="ti ti-history"></i>
               <span>Lihat Riwayat Usulan</span>
             </button>
+          </div>
+
+          <div id="ajukanArchiveNotice" style="display: none; background: #fff7ed; border: 1.5px solid #fdba74; color: #9a3412; padding: 11px 14px; border-radius: 10px; margin-bottom: 16px; font-size: 0.82rem; font-weight: 600;">
+            <i class="ti ti-lock"></i> Anda sedang membuka <strong>Mode Arsip</strong>. Pengajuan RAB baru dinonaktifkan — silakan kembali ke <strong>Tahun Berjalan</strong> di pojok kanan atas untuk membuat usulan baru.
           </div>
 
           <div id="rabDraftBanner" style="display: none; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; background: #fffbeb; border: 1px solid #fde68a; color: #92400e; padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; font-size: 0.82rem;">
@@ -960,7 +980,7 @@
           <span class="badge-counter" id="lpjCountBadge">0 Kegiatan</span>
         </div>
         <div class="header-right-actions" style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button type="button" class="btn btn-primary btn-sm" onclick="openModalBku()" title="Lihat &amp; Cetak Buku Kas Umum (BKU)">
+          <button type="button" class="btn btn-primary btn-sm" id="btnLaporanBku" onclick="openModalBku()" title="Lihat &amp; Cetak Buku Kas Umum (BKU)">
             <i class="ti ti-book"></i> Buku Kas Umum (BKU)
           </button>
           <a href="/api/export/lpj/excel" class="btn btn-secondary btn-sm" id="btnExportLpjExcel" title="Unduh data rekapitulasi realisasi belanja ke format Excel">
@@ -3017,6 +3037,6 @@
   <script src="/libs/chartjs/chart.umd.min.js"></script>
   <script src="/libs/summernote/jquery.min.js"></script>
   <script src="/libs/summernote/summernote-lite.min.js"></script>
-  <script src="/js/app.js?v=3.0.10"></script>
+  <script src="/js/app.js?v=3.0.11"></script>
 </body>
 </html>

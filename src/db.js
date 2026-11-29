@@ -897,7 +897,15 @@ function updatePosAnggaran(id, {
   no_kelompok,
   kode_kelompok,
   nama_kelompok
-}) {
+}, callerUser = null) {
+  const existingPos = db.prepare('SELECT * FROM pos_anggaran WHERE id = ?').get(id);
+  if (!existingPos) {
+    throw new Error('Pos anggaran tidak ditemukan.');
+  }
+  const tahunAktif = getAvailableTahunAjaran().active;
+  if (callerUser && callerUser.role !== 'ADMIN' && existingPos.tahun_ajaran && existingPos.tahun_ajaran !== tahunAktif) {
+    throw new Error(`Pos anggaran tahun arsip (${existingPos.tahun_ajaran}) tidak dapat diubah. Hanya tahun berjalan (${tahunAktif}) yang dapat diubah.`);
+  }
   const stmt = db.prepare(`
     UPDATE pos_anggaran
     SET nama_pos = COALESCE(?, nama_pos),
@@ -1543,7 +1551,7 @@ function purgeExpiredSessions() {
   }
 }
 
-function getSystemSummary(tahunAjaran = null) {
+function getSystemSummary(tahunAjaran = null, user = null) {
   let posSql = `
     SELECT 
       SUM(pagu_awal) as total_pagu,
@@ -1565,6 +1573,10 @@ function getSystemSummary(tahunAjaran = null) {
 
   let propWhere = ` WHERE (p.is_deleted = 0 OR p.is_deleted IS NULL)`;
   const propParams = [];
+  if (user && user.role === 'GURU' && user.id) {
+    propWhere += ` AND p.user_id = ?`;
+    propParams.push(user.id);
+  }
   if (tahunAjaran && tahunAjaran !== 'ALL') {
     propWhere += ` AND pos.tahun_ajaran = ?`;
     propParams.push(tahunAjaran);
@@ -1663,6 +1675,10 @@ function createPengajuan({ user_id, pos_anggaran_id, nama_kegiatan, latar_belaka
   const pos = getPosAnggaranById(pos_anggaran_id);
   if (!pos) {
     throw new Error('Pos anggaran tidak ditemukan.');
+  }
+  const tahunAktif = getAvailableTahunAjaran().active;
+  if (pos.tahun_ajaran && pos.tahun_ajaran !== tahunAktif) {
+    throw new Error(`Pengajuan RAB baru hanya dapat dibuat pada Tahun Anggaran berjalan (${tahunAktif}). Tahun ${pos.tahun_ajaran} berstatus arsip.`);
   }
 
   // Hitung total dana diajukan dari baris item
@@ -2835,6 +2851,10 @@ function deletePosAnggaran(id, user) {
   const pos = db.prepare('SELECT * FROM pos_anggaran WHERE id = ?').get(id);
   if (!pos) {
     throw new Error('Pos anggaran tidak ditemukan.');
+  }
+  const tahunAktif = getAvailableTahunAjaran().active;
+  if (user && user.role !== 'ADMIN' && pos.tahun_ajaran && pos.tahun_ajaran !== tahunAktif) {
+    throw new Error(`Pos anggaran tahun arsip (${pos.tahun_ajaran}) tidak dapat dihapus.`);
   }
 
   const related = db.prepare('SELECT COUNT(*) as count FROM pengajuan_kegiatan WHERE pos_anggaran_id = ?').get(id).count;
