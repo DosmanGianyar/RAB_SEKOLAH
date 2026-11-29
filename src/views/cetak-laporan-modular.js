@@ -288,7 +288,6 @@ function renderCetakLaporanModular({ proposal }) {
 
             <div class="cover-footer-instansi">
               <div class="cover-inst-line1">PEMERINTAH PROVINSI BALI</div>
-              <div class="cover-inst-line2">DINAS PENDIDIKAN KEPEMUDAAN DAN OLAHRAGA</div>
               <div class="cover-inst-line3">${escapeHtml(namaSekolah.toUpperCase())}</div>
               <div class="cover-inst-line4">${escapeHtml(alamatSekolah)}</div>
               <div class="cover-year-pill">TAHUN ANGGARAN ${escapeHtml(tahunAnggaran)}</div>

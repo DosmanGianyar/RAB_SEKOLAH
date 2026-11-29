@@ -1,57 +1,50 @@
 const { getPengaturanSekolahMap } = require('../db');
 // ==========================================================================
 // Komponen KOP Surat Resmi SMA Negeri 1 Gianyar (DOSMAN)
-// Sesuai Standar Tata Naskah Dinas & Pergub Bali No. 80 Tahun 2018
+// Format Terbaru (Sesuai SIMS — Tanpa Tulisan Dinas Pendidikan, Font Vimala)
 // Digunakan di seluruh format cetak resmi (A4 Portrait & A4 Landscape)
 // ==========================================================================
 
 /**
- * Menghasilkan markup HTML KOP Surat Resmi
+ * Menghasilkan markup HTML KOP Surat Resmi terbaru
  * @param {Object} options
  * @param {'portrait'|'landscape'} options.mode - Orientasi halaman cetak ('portrait' atau 'landscape')
  * @returns {string} HTML string
  */
 function renderKopSurat({ mode = 'portrait' } = {}) {
-  const SCH = typeof getPengaturanSekolahMap === 'function' ? getPengaturanSekolahMap() : {};
   const modeClass = mode === 'landscape' ? 'landscape' : 'portrait';
 
   return `
-    <div class="kop-container ${modeClass}">
-      <div class="kop-header">
-        <!-- Logo Kiri: Pemerintah Provinsi Bali (Ultra-HD Transparent PNG) -->
-        <div class="logo-slot logo-kiri">
+    <div class="kop-resmi-wrapper ${modeClass}">
+      <div class="kop-resmi-grid">
+        <!-- Logo Pemprov Bali (Kiri) -->
+        <div class="kop-resmi-logo">
           <img src="/img/logo-provinsi.png" alt="Logo Pemprov Bali" onerror="this.onerror=null; this.src='/img/logo-pemprov-bali.png';">
         </div>
 
-        <!-- Teks Tengah KOP Surat (Aksara Bali di atas Huruf Latin) -->
-        <div class="kop-content">
-          <div class="aksara-bali">p;merin\\tH p]opinsi bli</div>
-          <div class="instansi-provinsi">PEMERINTAH PROVINSI BALI</div>
+        <!-- Teks Tengah (Aksara Bali Vimala + Latin Arial, Tanpa Dinas) -->
+        <div class="kop-resmi-center">
+          <div class="kop-resmi-aksara">ᬧᭂᬫᭂᬭᬶᬦ᭄ᬢᬄᬧ᭄ᬭᭀᬧᬶᬦ᭄ᬲᬶᬩᬮᬶ</div>
+          <div class="kop-resmi-pemprov">PEMERINTAH PROVINSI BALI</div>
 
-          <div class="aksara-bali">dinS p;n\\didikn\\ k;p;mudan\\ dn\\ aoLHrg</div>
-          <div class="dinas-pendidikan">DINAS PENDIDIKAN KEPEMUDAAN DAN OLAHRAGA</div>
+          <div class="kop-resmi-aksara">᭞ᬏᬲ᭄ ᬏᬫ᭄ ᬅ᭞ ᬦᭂᬕᭂᬭᬶ ᭞᭑᭞ ᬕ᭄ᬬᬜᬃ</div>
+          <div class="kop-resmi-sekolah">SMA NEGERI 1 GIANYAR</div>
 
-          <div class="aksara-bali">,es,em,a, neg]i ,1, giy/</div>
-          <div class="nama-sekolah">SMA NEGERI 1 GIANYAR</div>
+          <div class="kop-resmi-aksara-sm">ᬚᬮᬦ᭄&#x200C;ᬭᬢ᭄ᬦᬢᭂᬕᬮ᭄ᬢᬸᬕᬸᬕ᭄ᬬᬜᬃ᭞᭘᭐᭕᭑᭑᭞ᬢᬾᬮᬾᬧᭀᬦ᭄:(᭐᭓᭖᭑)᭙᭔᭓᭐᭓᭔</div>
+          <div class="kop-resmi-alamat">Jalan Ratna, Tegal Tugu Gianyar (80511), Telepon : (0361) 943034</div>
 
-          <div class="aksara-bali aksara-kecil">jln\\rt\\\\n, t;gl\\tugu giy/, t;l\\p : (0361) 943034</div>
-          <div class="alamat-kontak">Jln. Ratna, Tegal Tugu Gianyar, Telp : (0361) 943034</div>
-
-          <div class="web-email">Website : https://sman1-gianyar.sch.id, E-mail : sman1.gianyar1963@gmail.com</div>
-          <div class="npsn">NPSN : 50102079</div>
+          <div class="kop-resmi-kontak">Laman : www.sman1-gianyar.sch.id, Pos-el : sman1.gianyar1963@gmail.com</div>
+          <div class="kop-resmi-npsn">NPSN. 50102079</div>
         </div>
 
-        <!-- Logo Kanan: SMAN 1 Gianyar - DOSMAN (Transparent PNG) -->
-        <div class="logo-slot logo-kanan">
+        <!-- Logo DOSMAN (Kanan) -->
+        <div class="kop-resmi-logo">
           <img src="/img/logo-dosman.png" alt="Logo SMAN 1 Gianyar (DOSMAN)" onerror="this.onerror=null; this.src='/img/logo-dosman-hd.png';">
         </div>
       </div>
 
-      <!-- Garis Ganda Resmi (Tebal 2.5px - Jeda 1.5px - Tipis 0.8px) -->
-      <div class="kop-divider">
-        <div class="line-thick"></div>
-        <div class="line-gap"></div>
-        <div class="line-thin"></div>
+      <div class="kop-resmi-border">
+        <div class="line-single"></div>
       </div>
     </div>
   `;
@@ -65,202 +58,135 @@ function renderKopSurat({ mode = 'portrait' } = {}) {
 function getKopSuratCss(mode = 'all') {
   return `
     /* -------------------------------------------------------------
-       FONT RESMI BALI SIMBAR (Pergub Bali No. 80 Th 2018)
+       FONT RESMI AKSARA BALI VIMALA (Sesuai KOP SIMS Terbaru)
     ------------------------------------------------------------- */
     @font-face {
-      font-family: 'Bali Simbar';
-      src: local('Bali Simbar'),
-           local('Bali Simbar Dwijendra'),
-           url('/fonts/Bali%20Simbar.ttf') format('truetype'),
-           url('/fonts/Bali Simbar.ttf') format('truetype');
+      font-family: 'Vimala';
+      src: url('/fonts/Vimala.ttf') format('truetype');
       font-weight: normal;
       font-style: normal;
     }
 
-    /* -------------------------------------------------------------
-       KOP SURAT CONTAINER & GRID
-    ------------------------------------------------------------- */
-    .kop-container {
+    .kop-resmi-wrapper {
       width: 100%;
       box-sizing: border-box;
-      margin-bottom: 14px;
+      margin-bottom: 12px;
+      font-family: 'Arial', 'Helvetica Neue', Helvetica, sans-serif;
+      color: #000000;
     }
 
-    /* Portrait: Lebar maksimal 740px / area print margin 15mm */
-    .kop-container.portrait {
+    .kop-resmi-wrapper.portrait {
       max-width: 740px;
       margin-left: auto;
       margin-right: auto;
     }
-    .kop-container.portrait .kop-header {
+
+    .kop-resmi-grid {
       display: grid;
+      grid-template-columns: 88px 1fr 88px;
       align-items: center;
-      grid-template-columns: 82px 1fr 82px;
       column-gap: 12px;
     }
-    .kop-container.portrait .logo-slot {
-      min-height: 94px;
-    }
-    .kop-container.portrait .logo-slot img {
-      max-height: 94px;
-      max-width: 86px;
-    }
-    .kop-container.portrait .aksara-bali { font-size: 31px; }
-    .kop-container.portrait .aksara-kecil { font-size: 22px; }
-    .kop-container.portrait .instansi-provinsi { font-size: 18px; }
-    .kop-container.portrait .dinas-pendidikan { font-size: 16px; }
-    .kop-container.portrait .nama-sekolah { font-size: 23px; }
-    .kop-container.portrait .alamat-kontak { font-size: 13px; }
-    .kop-container.portrait .web-email { font-size: 12px; }
-    .kop-container.portrait .npsn { font-size: 12px; }
 
-    /* Landscape: MAKSIMAL 820px (Centered) - Logo tidak boleh terlempar ke pinggir */
-    .kop-container.landscape {
-      max-width: 820px;
-      margin-left: auto;
-      margin-right: auto;
-    }
-    .kop-container.landscape .kop-header {
-      display: grid;
-      align-items: center;
-      grid-template-columns: 88px 1fr 88px;
+    .kop-resmi-wrapper.landscape .kop-resmi-grid {
+      grid-template-columns: 104px 1fr 104px;
       column-gap: 16px;
     }
-    .kop-container.landscape .logo-slot {
-      min-height: 98px;
-    }
-    .kop-container.landscape .logo-slot img {
-      max-height: 98px;
-      max-width: 88px;
-    }
-    .kop-container.landscape .aksara-bali { font-size: 34px; }
-    .kop-container.landscape .aksara-kecil { font-size: 24px; }
-    .kop-container.landscape .instansi-provinsi { font-size: 19.5px; }
-    .kop-container.landscape .dinas-pendidikan { font-size: 17.5px; }
-    .kop-container.landscape .nama-sekolah { font-size: 25px; }
-    .kop-container.landscape .alamat-kontak { font-size: 14px; }
-    .kop-container.landscape .web-email { font-size: 12.5px; }
-    .kop-container.landscape .npsn { font-size: 12.5px; }
 
-    /* Slot Logo Kiri & Kanan */
-    .kop-container .logo-slot {
+    .kop-resmi-logo {
       display: flex;
       justify-content: center;
       align-items: center;
-      height: 100%;
-    }
-    .kop-container .logo-slot img {
-      width: auto;
-      max-width: 100%;
-      object-fit: contain;
-      display: block;
     }
 
-    /* Konten Teks Tengah - Sangat Rapat, Mepet, & Ramping */
-    .kop-container .kop-content {
+    .kop-resmi-logo img {
+      max-width: 100%;
+      height: 88px;
+      object-fit: contain;
+    }
+
+    .kop-resmi-wrapper.landscape .kop-resmi-logo img {
+      height: 104px;
+    }
+
+    .kop-resmi-center {
       text-align: center;
       display: flex;
       flex-direction: column;
-      justify-content: center;
       align-items: center;
-      line-height: 0.82;
-      font-family: 'Times New Roman', Times, Georgia, serif;
-      color: #000;
+      justify-content: center;
     }
 
-    /* Aksara Bali: Line-height rapat dengan margin negatif untuk memotong descent */
-    .kop-container .aksara-bali {
-      font-family: 'Bali Simbar', 'Bali Simbar Dwijendra', serif;
-      font-weight: normal;
-      color: #000000;
-      letter-spacing: 0.3px;
-      line-height: 0.72;
-      margin-top: 0px;
-      margin-bottom: -5px;
+    .kop-resmi-aksara {
+      font-family: 'Vimala', 'Arial', sans-serif;
+      font-weight: 400;
+      font-size: 15.5px;
+      line-height: 1.3;
+      margin-bottom: 3px;
+      white-space: nowrap;
       -webkit-font-smoothing: antialiased;
     }
 
-    .kop-container .instansi-provinsi {
-      font-family: 'Times New Roman', Times, Georgia, serif;
-      font-weight: bold;
-      letter-spacing: 0.5px;
-      line-height: 0.92;
-      margin-top: 0px;
-      margin-bottom: 1px;
-      color: #000000;
+    .kop-resmi-aksara-sm {
+      font-family: 'Vimala', 'Arial', sans-serif;
+      font-weight: 400;
+      font-size: 12px;
+      line-height: 1.3;
+      margin-top: 1px;
+      margin-bottom: 3px;
+      white-space: nowrap;
+      -webkit-font-smoothing: antialiased;
     }
 
-    .kop-container .dinas-pendidikan {
-      font-family: 'Times New Roman', Times, Georgia, serif;
-      font-weight: bold;
+    .kop-resmi-pemprov {
+      font-size: 14.5px;
+      font-weight: 400;
       letter-spacing: 0.4px;
-      line-height: 0.92;
-      margin-top: 0px;
-      margin-bottom: 1px;
-      color: #000000;
+      margin-bottom: 3px;
+      line-height: 1.1;
     }
 
-    .kop-container .nama-sekolah {
-      font-family: 'Times New Roman', Times, Georgia, serif;
-      font-weight: bold;
-      letter-spacing: 0.8px;
-      line-height: 0.94;
-      margin-top: 0px;
-      margin-bottom: 1px;
-      color: #000000;
+    .kop-resmi-sekolah {
+      font-size: 19.5px;
+      font-weight: 700;
+      letter-spacing: 0.6px;
+      margin-bottom: 2px;
+      line-height: 1.08;
     }
 
-    .kop-container .alamat-kontak {
-      font-family: 'Times New Roman', Times, Georgia, serif;
-      font-weight: bold;
-      line-height: 1.0;
-      margin-top: 0px;
-      margin-bottom: 0px;
-      color: #000000;
+    .kop-resmi-alamat {
+      font-size: 11px;
+      font-weight: 400;
+      margin-bottom: 0;
+      line-height: 1.24;
+      white-space: nowrap;
     }
 
-    .kop-container .web-email {
-      font-family: 'Times New Roman', Times, Georgia, serif;
-      font-weight: normal;
-      line-height: 1.0;
-      margin-top: 0px;
-      margin-bottom: 0px;
-      color: #000000;
+    .kop-resmi-kontak {
+      font-size: 10.5px;
+      font-weight: 400;
+      margin-bottom: 0;
+      line-height: 1.24;
+      white-space: nowrap;
     }
 
-    .kop-container .npsn {
-      font-family: 'Times New Roman', Times, Georgia, serif;
-      font-weight: bold;
-      letter-spacing: 0.5px;
-      line-height: 1.0;
-      margin-top: 0px;
-      margin-bottom: 0px;
-      color: #000000;
+    .kop-resmi-npsn {
+      font-size: 11px;
+      font-weight: 400;
+      letter-spacing: 0.3px;
+      line-height: 1.24;
     }
 
-    /* Garis Ganda Pembatas KOP Surat */
-    .kop-container .kop-divider {
-      margin-top: 3px;
+    .kop-resmi-border {
+      margin-top: 6px;
       width: 100%;
     }
-    .kop-container .line-thick {
-      border: 0;
-      border-top: 2.5px solid #000000;
-      margin: 0;
-    }
-    .kop-container .line-gap {
-      height: 1.5px;
-    }
-    .kop-container .line-thin {
-      border: 0;
-      border-top: 0.8px solid #000000;
+
+    .kop-resmi-border .line-single {
+      border-top: 3.5px solid #000000;
       margin: 0;
     }
   `;
 }
 
-module.exports = {
-  renderKopSurat,
-  getKopSuratCss
-};
-
+module.exports = { renderKopSurat, getKopSuratCss };
