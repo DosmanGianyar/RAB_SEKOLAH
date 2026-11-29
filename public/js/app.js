@@ -1,4 +1,75 @@
 
+// Helper Baca Cookie Client (untuk CSRF Double-Submit Token)
+function getCookieValue(name) {
+  const prefix = `${name}=`;
+  const parts = document.cookie ? document.cookie.split(';') : [];
+  for (let i = 0; i < parts.length; i++) {
+    const item = parts[i].trim();
+    if (item.startsWith(prefix)) {
+      try {
+        return decodeURIComponent(item.slice(prefix.length));
+      } catch {
+        return item.slice(prefix.length);
+      }
+    }
+  }
+  return '';
+}
+
+// Global Fetch Interceptor: Otomatis sisipkan X-CSRF-Token & deteksi sesi berakhir (401)
+let lastUserActivityAt = Date.now();
+let idleWarningShown = false;
+let idleMonitorStarted = false;
+
+(function installSecurityFetchInterceptor() {
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = async function securedFetch(resource, init = {}) {
+    const urlStr = typeof resource === 'string' ? resource : (resource && resource.url ? resource.url : '');
+    let isSameOriginApi = false;
+    try {
+      const parsed = new URL(urlStr, window.location.origin);
+      isSameOriginApi = parsed.origin === window.location.origin && parsed.pathname.startsWith('/api/');
+    } catch {
+      isSameOriginApi = urlStr.startsWith('/api/');
+    }
+
+    const method = String((init && init.method) || (resource && resource.method) || 'GET').toUpperCase();
+    let finalInit = init ? { ...init } : {};
+
+    if (isSameOriginApi && ['POST', 'PUT', 'DELETE', 'PATCH'].includes(method)) {
+      const csrfToken = getCookieValue('csrf_token');
+      if (csrfToken) {
+        const headers = new Headers(finalInit.headers || (resource instanceof Request ? resource.headers : undefined) || {});
+        if (!headers.has('X-CSRF-Token')) {
+          headers.set('X-CSRF-Token', csrfToken);
+        }
+        finalInit.headers = headers;
+      }
+    }
+
+    if (isSameOriginApi) {
+      lastUserActivityAt = Date.now();
+      idleWarningShown = false;
+    }
+
+    const res = await nativeFetch(resource, finalInit);
+
+    const isAuthPublicEndpoint =
+      urlStr.includes('/api/auth/login') ||
+      urlStr.includes('/api/auth/verify-2fa') ||
+      urlStr.includes('/api/auth/active-user') ||
+      urlStr.includes('/api/auth/logout');
+
+    if (isSameOriginApi && !isAuthPublicEndpoint && res.status === 401 && typeof currentUser !== 'undefined' && currentUser) {
+      showLoginScreen();
+      if (typeof showNotification === 'function') {
+        showNotification('Sesi berakhir demi keamanan. Silakan login kembali.', 'warning');
+      }
+    }
+    return res;
+  };
+})();
+
 // Deteksi Bidang Penanggung Jawab Otomatis berdasarkan Unit Akun
 function detectDefaultBidang(unitBagian) {
   const u = String(unitBagian || '').toLowerCase();
@@ -557,10 +628,15 @@ function enableDragToScroll() {
 window.enableDragToScroll = enableDragToScroll;
 
 function setupEventListeners() {
-  // Autentikasi: Form Login & Tombol Logout
+  // Autentikasi: Form Login, Form 2FA, & Tombol Logout
   const formLogin = document.getElementById('formLogin');
   if (formLogin) {
     formLogin.addEventListener('submit', handleLoginSubmit);
+  }
+
+  const formLogin2fa = document.getElementById('formLogin2fa');
+  if (formLogin2fa) {
+    formLogin2fa.addEventListener('submit', handle2faVerifySubmit);
   }
 
   const btnTogglePassword = document.getElementById('btnTogglePassword');
@@ -576,14 +652,16 @@ function setupEventListeners() {
   const btnModalLogout = document.getElementById('btnModalLogout');
   if (btnModalLogout) {
     btnModalLogout.addEventListener('click', () => {
-      closeRoleModal();
+      closeSecurityModal();
       handleLogout();
     });
   }
 
-  // Modal Switch User
-  document.getElementById('btnRoleSwitcher').addEventListener('click', openRoleModal);
-  document.getElementById('btnCloseRoleModal').addEventListener('click', closeRoleModal);
+  // Modal Pusat Keamanan Akun (2FA & Sesi)
+  const btnRoleSwitcher = document.getElementById('btnRoleSwitcher');
+  if (btnRoleSwitcher) {
+    btnRoleSwitcher.addEventListener('click', openSecurityModal);
+  }
 
   // Modal Add Pos Anggaran
   const btnAddPos = document.getElementById('btnAddPos');
@@ -819,10 +897,17 @@ async function loadActiveUser() {
 
 function showLoginScreen() {
   currentUser = null;
+  pending2faChallengeToken = null;
+  is2faRecoveryMode = false;
   const loginScreen = document.getElementById('appLoginScreen');
   const appShell = document.getElementById('appAuthenticatedShell');
   if (loginScreen) loginScreen.style.display = 'flex';
   if (appShell) appShell.style.display = 'none';
+
+  const formLogin = document.getElementById('formLogin');
+  const form2fa = document.getElementById('formLogin2fa');
+  if (formLogin) formLogin.style.display = 'block';
+  if (form2fa) form2fa.style.display = 'none';
 
   // Sembunyikan alert saat membuka login
   const alertBox = document.getElementById('loginAlertBox');
@@ -831,6 +916,10 @@ function showLoginScreen() {
 
 function showAuthenticatedApp(user) {
   currentUser = user;
+  lastUserActivityAt = Date.now();
+  idleWarningShown = false;
+  startIdleSecurityMonitor();
+
   const loginScreen = document.getElementById('appLoginScreen');
   const appShell = document.getElementById('appAuthenticatedShell');
   if (loginScreen) loginScreen.style.display = 'none';
@@ -841,6 +930,9 @@ function showAuthenticatedApp(user) {
     loadSummaryStats();
     loadPosAnggaran().then(() => {
       restoreRouteFromHash();
+      if (currentUser && currentUser.must_change_password) {
+        openModalGantiPassword(true);
+      }
     });
   });
 }
@@ -1145,13 +1237,20 @@ async function loadDaftarGuru() {
 
       container.innerHTML = '';
       data.users.forEach(u => {
+        const isLocked = Boolean(u.locked_until && Date.parse(u.locked_until) > Date.now());
+        const safeNameAttr = escapeHtml(u.nama_lengkap).replace(/'/g, "\\'");
+        const safeEmailAttr = escapeHtml(u.email).replace(/'/g, "\\'");
         const card = document.createElement('div');
         card.className = 'guru-item-card';
         card.innerHTML = `
           <div class="guru-item-left">
             <div class="guru-avatar-circle">${escapeHtml(u.nama_lengkap.charAt(0))}</div>
             <div class="guru-info-wrap">
-              <div class="guru-name-title">${escapeHtml(u.nama_lengkap)}</div>
+              <div class="guru-name-title">
+                ${escapeHtml(u.nama_lengkap)}
+                ${u.totp_enabled ? '<span class="badge bg-green-lt" style="font-size:0.65rem; margin-left:6px;"><i class="ti ti-shield-check"></i> 2FA</span>' : ''}
+                ${isLocked ? '<span class="badge bg-red-lt" style="font-size:0.65rem; margin-left:6px;"><i class="ti ti-lock"></i> Terkunci</span>' : ''}
+              </div>
               <div class="guru-meta-sub">
                 <span>📧 <code>${escapeHtml(u.email)}</code></span>
                 ${u.nip ? `<span>• NIP: ${escapeHtml(u.nip)}</span>` : ''}
@@ -1159,9 +1258,21 @@ async function loadDaftarGuru() {
               </div>
             </div>
           </div>
-          <button type="button" class="btn-reset-sandi" onclick="handleResetPasswordGuru(${u.id}, '${escapeHtml(u.nama_lengkap).replace(/'/g, "\\'")}', '${escapeHtml(u.email).replace(/'/g, "\\'")}')" title="Reset kata sandi akun guru ke default (Dosman2026)">
-            <i class="ti ti-key"></i> Reset Sandi
-          </button>
+          <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+            ${isLocked ? `
+              <button type="button" class="btn btn-sm btn-warning" onclick="handleUnlockGuru(${u.id}, '${safeNameAttr}')" title="Buka kunci akun akibat gagal login">
+                <i class="ti ti-lock-open"></i> Buka Kunci
+              </button>
+            ` : ''}
+            ${u.totp_enabled ? `
+              <button type="button" class="btn btn-sm btn-outline-danger" onclick="handleReset2faGuru(${u.id}, '${safeNameAttr}')" title="Nonaktifkan 2FA jika perangkat Authenticator hilang">
+                <i class="ti ti-shield-off"></i> Reset 2FA
+              </button>
+            ` : ''}
+            <button type="button" class="btn-reset-sandi" onclick="handleResetPasswordGuru(${u.id}, '${safeNameAttr}', '${safeEmailAttr}')" title="Reset kata sandi akun guru ke default (Dosman2026)">
+              <i class="ti ti-key"></i> Reset Sandi
+            </button>
+          </div>
         `;
         container.appendChild(card);
       });
@@ -1246,11 +1357,99 @@ async function handleResetPasswordGuru(id, nama, email) {
 }
 window.handleResetPasswordGuru = handleResetPasswordGuru;
 
+async function handleUnlockGuru(id, nama) {
+  try {
+    const res = await fetch(`/api/users/${id}/unlock`, { method: 'POST' });
+    const data = await res.json();
+    if (data.success) {
+      showNotification(data.message || `Kunci akun ${nama} dibuka.`);
+      loadDaftarGuru();
+    } else {
+      alert(data.message || 'Gagal membuka kunci akun.');
+    }
+  } catch {
+    alert('Terjadi kesalahan jaringan.');
+  }
+}
+window.handleUnlockGuru = handleUnlockGuru;
+
+async function handleReset2faGuru(id, nama) {
+  const ok = typeof Swal !== 'undefined'
+    ? (await Swal.fire({
+        title: 'Reset 2FA Guru?',
+        text: `Nonaktifkan paksa 2FA untuk akun ${nama}? Gunakan fitur ini hanya jika HP/Authenticator guru hilang.`,
+        icon: 'warning',
+        showCancelButton: true,
+        confirmButtonColor: '#dc2626',
+        confirmButtonText: 'Ya, Reset 2FA',
+        cancelButtonText: 'Batal'
+      })).isConfirmed
+    : confirm(`Nonaktifkan paksa 2FA untuk akun ${nama}?`);
+  if (!ok) return;
+
+  try {
+    const res = await fetch(`/api/users/${id}/reset-2fa`, { method: 'POST' });
+    const data = await res.json();
+    if (data.success) {
+      showNotification(data.message || `2FA akun ${nama} telah direset.`);
+      loadDaftarGuru();
+    } else {
+      alert(data.message || 'Gagal mereset 2FA.');
+    }
+  } catch {
+    alert('Terjadi kesalahan jaringan.');
+  }
+}
+window.handleReset2faGuru = handleReset2faGuru;
+
 // --- Ganti Kata Sandi Pribadi (Semua Akun) ---
 
-function openModalGantiPassword() {
+function updatePasswordStrengthUI(pw) {
+  const meter = document.getElementById('passwordStrengthMeter');
+  const text = document.getElementById('passwordStrengthText');
+  if (!meter || !text) return;
+
+  const val = String(pw || '');
+  if (!val) {
+    meter.style.width = '0%';
+    meter.style.background = '#e2e8f0';
+    text.textContent = '';
+    return;
+  }
+
+  let score = 0;
+  if (val.length >= 8) score++;
+  if (val.length >= 12) score++;
+  if (/[A-Z]/.test(val)) score++;
+  if (/[a-z]/.test(val)) score++;
+  if (/[0-9]/.test(val)) score++;
+  if (/[^A-Za-z0-9]/.test(val)) score++;
+
+  if (val.length < 8 || !/[A-Z]/.test(val) || !/[a-z]/.test(val) || !/[0-9]/.test(val)) {
+    meter.style.width = '33%';
+    meter.style.background = '#ef4444';
+    text.style.color = '#dc2626';
+    text.textContent = 'Belum memenuhi syarat (Min. 8 karakter, huruf besar, huruf kecil & angka)';
+  } else if (score <= 4) {
+    meter.style.width = '68%';
+    meter.style.background = '#f59e0b';
+    text.style.color = '#d97706';
+    text.textContent = 'Kekuatan Sedang (Disarankan tambah simbol seperti @, #, !)';
+  } else {
+    meter.style.width = '100%';
+    meter.style.background = '#10b981';
+    text.style.color = '#059669';
+    text.textContent = 'Kata Sandi Kuat & Aman';
+  }
+}
+window.updatePasswordStrengthUI = updatePasswordStrengthUI;
+
+function openModalGantiPassword(isForced = false) {
   const form = document.getElementById('formGantiPassword');
   if (form) form.reset();
+  updatePasswordStrengthUI('');
+  const notice = document.getElementById('forceChangePassNotice');
+  if (notice) notice.style.display = isForced ? 'block' : 'none';
   const modal = document.getElementById('modalGantiPassword');
   if (modal) modal.classList.add('active');
 }
@@ -1277,11 +1476,12 @@ async function handleGantiPasswordSubmit(e) {
     return;
   }
 
-  if (newPass.length < 6) {
+  if (newPass.length < 8 || !/[A-Z]/.test(newPass) || !/[a-z]/.test(newPass) || !/[0-9]/.test(newPass)) {
+    const msg = 'Kata sandi baru minimal 8 karakter serta wajib mengandung huruf besar (A-Z), huruf kecil (a-z), dan angka (0-9).';
     if (typeof Swal !== 'undefined') {
-      Swal.fire({ icon: 'warning', title: 'Sandi Terlalu Pendek', text: 'Kata sandi baru minimal harus 6 karakter demi keamanan akun Anda.' });
+      Swal.fire({ icon: 'warning', title: 'Kata Sandi Kurang Kuat', text: msg });
     } else {
-      alert('Kata sandi baru minimal 6 karakter!');
+      alert(msg);
     }
     return;
   }
@@ -1303,12 +1503,15 @@ async function handleGantiPasswordSubmit(e) {
     });
     const data = await res.json();
     if (data.success) {
+      if (currentUser) currentUser.must_change_password = false;
+      const notice = document.getElementById('forceChangePassNotice');
+      if (notice) notice.style.display = 'none';
       closeModalGantiPassword();
       if (typeof Swal !== 'undefined') {
         Swal.fire({
           icon: 'success',
           title: 'Kata Sandi Berhasil Diperbarui!',
-          text: 'Kerahasiaan akun Anda kini terlindungi. Silakan gunakan kata sandi baru Anda untuk login berikutnya.',
+          text: 'Sesi perangkat lain telah diputus otomatis. Gunakan kata sandi baru Anda untuk login berikutnya.',
           confirmButtonColor: '#059669'
         });
       } else {
@@ -1350,8 +1553,16 @@ function renderUserHeader(user) {
   document.getElementById('userNameDisplay').textContent = user.nama_lengkap;
   document.getElementById('userRoleDisplay').textContent = user.role.replace('_', ' ');
   document.getElementById('userAvatarInitial').textContent = user.nama_lengkap.charAt(0);
+  const shield = document.getElementById('header2faShield');
+  if (shield) {
+    shield.style.display = user.totp_enabled ? 'inline-block' : 'none';
+  }
   updateRolePermissionsUI(user);
 }
+
+// State Login 2FA
+let pending2faChallengeToken = null;
+let is2faRecoveryMode = false;
 
 // Handler Submit Form Login Resmi
 async function handleLoginSubmit(e) {
@@ -1394,6 +1605,33 @@ async function performLogin(identifier, password) {
       return;
     }
 
+    // Jika akun mengaktifkan 2FA TOTP -> tampilkan layar langkah ke-2
+    if (data.requires2fa && data.challengeToken) {
+      pending2faChallengeToken = data.challengeToken;
+      is2faRecoveryMode = false;
+      const formLogin = document.getElementById('formLogin');
+      const form2fa = document.getElementById('formLogin2fa');
+      const hintEl = document.getElementById('login2faUserHint');
+      const codeInput = document.getElementById('login2faCode');
+      const labelEl = document.getElementById('login2faInputLabel');
+      const toggleBtn = document.getElementById('btnToggleRecoveryMode');
+
+      if (formLogin) formLogin.style.display = 'none';
+      if (form2fa) form2fa.style.display = 'block';
+      if (hintEl && data.userHint) {
+        hintEl.textContent = `Akun: ${data.userHint.nama_lengkap} (${String(data.userHint.role || '').replace('_', ' ')}). Masukkan kode OTP 6 digit.`;
+      }
+      if (labelEl) labelEl.textContent = 'Kode OTP 6 Digit Authenticator';
+      if (toggleBtn) toggleBtn.textContent = 'Gunakan Kode Pemulihan Darurat';
+      if (codeInput) {
+        codeInput.value = '';
+        codeInput.placeholder = '000000';
+        codeInput.inputMode = 'numeric';
+        codeInput.focus();
+      }
+      return;
+    }
+
     // Login Berhasil
     document.getElementById('loginIdentifier').value = '';
     document.getElementById('loginPassword').value = '';
@@ -1414,6 +1652,100 @@ async function performLogin(identifier, password) {
     }
   }
 }
+
+async function handle2faVerifySubmit(e) {
+  if (e) e.preventDefault();
+  const alertBox = document.getElementById('loginAlertBox');
+  const alertMsg = document.getElementById('loginAlertMessage');
+  const codeEl = document.getElementById('login2faCode');
+  const btn = document.getElementById('btnVerify2faSubmit');
+  const code = codeEl ? codeEl.value.trim() : '';
+
+  if (alertBox) alertBox.style.display = 'none';
+  if (!pending2faChallengeToken || !code) return;
+
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="ti ti-loader spin-icon"></i> <span>Memverifikasi OTP...</span>';
+  }
+
+  try {
+    const res = await fetch('/api/auth/verify-2fa', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeToken: pending2faChallengeToken, code })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      if (alertBox && alertMsg) {
+        alertMsg.textContent = data.message || 'Kode OTP tidak valid.';
+        alertBox.style.display = 'flex';
+      }
+      if (codeEl) codeEl.select();
+      return;
+    }
+
+    pending2faChallengeToken = null;
+    document.getElementById('loginIdentifier').value = '';
+    document.getElementById('loginPassword').value = '';
+    if (codeEl) codeEl.value = '';
+    showAuthenticatedApp(data.user);
+    showNotification(
+      data.usedRecoveryCode
+        ? `Masuk menggunakan kode pemulihan 2FA. Selamat datang, ${data.user.nama_lengkap}!`
+        : `Verifikasi 2 langkah berhasil. Selamat datang, ${data.user.nama_lengkap}!`
+    );
+  } catch {
+    if (alertBox && alertMsg) {
+      alertMsg.textContent = 'Gangguan jaringan saat memverifikasi 2FA.';
+      alertBox.style.display = 'flex';
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="ti ti-shield-check" style="font-size: 1.15rem; margin-right: 6px;"></i> <span>Verifikasi &amp; Masuk</span>';
+    }
+  }
+}
+
+function toggleLogin2faRecoveryMode() {
+  is2faRecoveryMode = !is2faRecoveryMode;
+  const labelEl = document.getElementById('login2faInputLabel');
+  const codeEl = document.getElementById('login2faCode');
+  const toggleBtn = document.getElementById('btnToggleRecoveryMode');
+  if (is2faRecoveryMode) {
+    if (labelEl) labelEl.textContent = 'Kode Pemulihan Darurat (Format XXXX-XXXX)';
+    if (toggleBtn) toggleBtn.textContent = 'Kembali ke Kode OTP 6 Digit';
+    if (codeEl) {
+      codeEl.value = '';
+      codeEl.placeholder = 'ABCD-EFGH';
+      codeEl.inputMode = 'text';
+      codeEl.focus();
+    }
+  } else {
+    if (labelEl) labelEl.textContent = 'Kode OTP 6 Digit Authenticator';
+    if (toggleBtn) toggleBtn.textContent = 'Gunakan Kode Pemulihan Darurat';
+    if (codeEl) {
+      codeEl.value = '';
+      codeEl.placeholder = '000000';
+      codeEl.inputMode = 'numeric';
+      codeEl.focus();
+    }
+  }
+}
+window.toggleLogin2faRecoveryMode = toggleLogin2faRecoveryMode;
+
+function cancel2faLogin() {
+  pending2faChallengeToken = null;
+  is2faRecoveryMode = false;
+  const formLogin = document.getElementById('formLogin');
+  const form2fa = document.getElementById('formLogin2fa');
+  const alertBox = document.getElementById('loginAlertBox');
+  if (form2fa) form2fa.style.display = 'none';
+  if (formLogin) formLogin.style.display = 'block';
+  if (alertBox) alertBox.style.display = 'none';
+}
+window.cancel2faLogin = cancel2faLogin;
 
 // Toggle Password Visibility
 function togglePasswordVisibility() {
@@ -1473,76 +1805,408 @@ async function handleLogout() {
 }
 window.handleLogout = handleLogout;
 
-async function openRoleModal() {
-  const modal = document.getElementById('modalRole');
-  const roleListEl = document.getElementById('roleOptionsList');
-  roleListEl.innerHTML = '<div style="text-align:center; padding: 20px; color: var(--text-muted);">Memuat daftar pengguna...</div>';
+// ==========================================================================
+// PUSAT KEAMANAN AKUN (2FA TOTP, RECOVERY CODES, SESI PERANGKAT, AUTO-LOCK)
+// ==========================================================================
+let active2faSetupToken = null;
+let latestRecoveryCodes = [];
+
+function openSecurityModal() {
+  if (!currentUser) return;
+  const modal = document.getElementById('modalKeamananAkun');
+  if (!modal) return;
+  active2faSetupToken = null;
+  renderSecurityModalProfile();
+  render2faControlArea();
+  loadActiveSessions();
   modal.classList.add('active');
-
-  try {
-    const res = await fetch('/api/users');
-    const data = await res.json();
-    if (data.success) {
-      renderRoleOptions(data.users);
-    }
-  } catch (err) {
-    roleListEl.innerHTML = '<div style="color:var(--rose);">Gagal memuat pengguna.</div>';
-  }
 }
+window.openSecurityModal = openSecurityModal;
 
-function closeRoleModal() {
-  document.getElementById('modalRole').classList.remove('active');
+function closeSecurityModal() {
+  const modal = document.getElementById('modalKeamananAkun');
+  if (modal) modal.classList.remove('active');
 }
+window.closeSecurityModal = closeSecurityModal;
 
-function renderRoleOptions(users) {
-  const roleListEl = document.getElementById('roleOptionsList');
-  roleListEl.innerHTML = '';
-
-  // Akun Admin disembunyikan dari semua daftar pengguna
-  users.filter(u => u.role !== 'ADMIN').forEach(u => {
-    const isCurrent = currentUser && currentUser.id === u.id;
-    const card = document.createElement('div');
-    card.className = `role-option-card ${isCurrent ? 'selected' : ''}`;
-    card.innerHTML = `
-      <div class="user-avatar" style="width: 36px; height: 36px; font-size: 0.9rem;">
-        ${u.nama_lengkap.charAt(0)}
+function renderSecurityModalProfile() {
+  const box = document.getElementById('secProfileSummary');
+  if (!box || !currentUser) return;
+  box.innerHTML = `
+    <div style="display:flex; align-items:center; gap:12px;">
+      <div class="user-avatar" style="width:44px; height:44px; font-size:1.1rem; flex-shrink:0;">
+        ${escapeHtml(currentUser.nama_lengkap.charAt(0))}
       </div>
-      <div style="flex: 1;">
-        <div style="display: flex; align-items: center; justify-content: space-between;">
-          <span style="font-weight: 700; font-size: 0.9rem; color: var(--text-main);">${u.nama_lengkap}</span>
-          <span class="role-badge-tag ${u.role}">${u.role.replace('_', ' ')}</span>
+      <div style="flex:1; min-width:0;">
+        <div style="font-weight:800; font-size:0.96rem; color:var(--text-main);">${escapeHtml(currentUser.nama_lengkap)}</div>
+        <div style="font-size:0.78rem; color:var(--text-muted); margin-top:2px;">
+          <span class="role-badge-tag ${escapeHtml(currentUser.role)}">${escapeHtml(currentUser.role.replace('_', ' '))}</span>
+          ${currentUser.nip ? ` • NIP: ${escapeHtml(currentUser.nip)}` : ''}
+          ${currentUser.email ? ` • ${escapeHtml(currentUser.email)}` : ''}
         </div>
-        <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">
-          ${u.unit_bagian} ${u.nip ? '• NIP: ' + u.nip : ''}
+        <div style="font-size:0.75rem; color:#475569; margin-top:3px;">${escapeHtml(currentUser.unit_bagian || '')}</div>
+      </div>
+    </div>
+  `;
+}
+
+function render2faControlArea() {
+  const badge = document.getElementById('sec2faStatusBadge');
+  const area = document.getElementById('sec2faControlArea');
+  if (!area || !currentUser) return;
+
+  if (currentUser.totp_enabled) {
+    if (badge) {
+      badge.className = 'badge bg-green-lt';
+      badge.textContent = '2FA Aktif & Terlindungi';
+    }
+    area.innerHTML = `
+      <div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:10px 12px; font-size:0.78rem; color:#166534; margin-bottom:10px;">
+        <i class="ti ti-shield-check"></i> Setiap login di akun Anda mewajibkan verifikasi OTP 6 digit dari aplikasi Authenticator.
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end;">
+        <div style="flex:1; min-width:160px;">
+          <label class="form-label" style="font-size:0.74rem;">Kata Sandi Saat Ini</label>
+          <input type="password" id="disable2faPass" class="form-input" placeholder="Kata sandi akun">
         </div>
+        <div style="width:150px;">
+          <label class="form-label" style="font-size:0.74rem;">Kode OTP / Pemulihan</label>
+          <input type="text" id="disable2faCode" class="form-input" placeholder="000000">
+        </div>
+        <button type="button" class="btn btn-outline-danger btn-sm" onclick="handleDisable2fa()" style="height:38px;">
+          <i class="ti ti-shield-off"></i> Nonaktifkan 2FA
+        </button>
       </div>
     `;
-
-    card.addEventListener('click', () => switchUserRole(u.id));
-    roleListEl.appendChild(card);
-  });
+  } else {
+    if (badge) {
+      badge.className = 'badge bg-yellow-lt';
+      badge.textContent = 'Belum Aktif';
+    }
+    area.innerHTML = `
+      <div id="sec2faStep1" style="display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end; margin-top:6px;">
+        <div style="flex:1; min-width:200px;">
+          <label class="form-label" style="font-size:0.74rem;">Konfirmasi Kata Sandi Akun untuk Setup 2FA</label>
+          <input type="password" id="setup2faPassword" class="form-input" placeholder="Masukkan kata sandi saat ini">
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" onclick="startSetup2fa()" style="height:38px;">
+          <i class="ti ti-qrcode"></i> Aktifkan 2FA Sekarang
+        </button>
+      </div>
+      <div id="sec2faStep2" style="display:none; margin-top:12px;"></div>
+      <div id="sec2faStep3Recovery" style="display:none; margin-top:12px;"></div>
+    `;
+  }
 }
 
-async function switchUserRole(userId) {
+async function startSetup2fa() {
+  const passEl = document.getElementById('setup2faPassword');
+  const currentPassword = passEl ? passEl.value : '';
+  if (!currentPassword) {
+    alert('Masukkan kata sandi akun Anda terlebih dahulu.');
+    return;
+  }
+
   try {
-    const res = await fetch('/api/auth/switch-user', {
+    const res = await fetch('/api/auth/2fa/setup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId })
+      body: JSON.stringify({ currentPassword })
     });
     const data = await res.json();
-    if (data.success) {
-      currentUser = data.user;
-      renderUserHeader(currentUser);
-      closeRoleModal();
-      showNotification(`Beralih ke akun: ${currentUser.nama_lengkap} (${currentUser.role})`);
-      loadProposalsList();
-      loadSummaryStats();
-      loadPosAnggaran();
+    if (!data.success) {
+      alert(data.message || 'Gagal menyiapkan 2FA.');
+      return;
     }
-  } catch (err) {
-    console.error('Error switching user:', err);
+
+    active2faSetupToken = data.setupToken;
+    const step1 = document.getElementById('sec2faStep1');
+    const step2 = document.getElementById('sec2faStep2');
+    if (step1) step1.style.display = 'none';
+    if (step2) {
+      step2.style.display = 'block';
+      step2.innerHTML = `
+        <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:10px; padding:12px;">
+          <div style="font-weight:700; font-size:0.82rem; color:#0f172a; margin-bottom:8px;">
+            1. Pindai QR Code ini dengan Google Authenticator / Microsoft Authenticator:
+          </div>
+          <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap;">
+            <img src="${data.qrDataUrl}" alt="QR Code 2FA" style="width:148px; height:148px; border-radius:8px; border:1px solid #e2e8f0; background:#fff; padding:4px;">
+            <div style="flex:1; min-width:200px;">
+              <div style="font-size:0.75rem; color:#475569; margin-bottom:4px;">Atau masukkan kunci manual berikut:</div>
+              <div style="background:#fff; border:1px dashed #94a3b8; border-radius:6px; padding:6px 10px; font-family:monospace; font-size:0.78rem; word-break:break-all; color:#0f172a; margin-bottom:10px;">
+                ${escapeHtml(data.manualKey)}
+              </div>
+              <label class="form-label" style="font-size:0.75rem;">2. Masukkan Kode OTP 6 Digit yang Muncul:</label>
+              <div style="display:flex; gap:8px;">
+                <input type="text" id="enable2faOtpInput" class="form-input otp-input-box" placeholder="000000" maxlength="6" inputmode="numeric" style="max-width:140px;">
+                <button type="button" class="btn btn-primary btn-sm" onclick="confirmEnable2fa()">
+                  <i class="ti ti-check"></i> Aktifkan
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+  } catch {
+    alert('Gangguan jaringan saat membuat QR Code 2FA.');
   }
+}
+window.startSetup2fa = startSetup2fa;
+
+async function confirmEnable2fa() {
+  const otpEl = document.getElementById('enable2faOtpInput');
+  const code = otpEl ? otpEl.value.trim() : '';
+  if (!active2faSetupToken || !code) {
+    alert('Masukkan 6 digit kode OTP dari aplikasi Authenticator.');
+    return;
+  }
+
+  try {
+    const res = await fetch('/api/auth/2fa/enable', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ setupToken: active2faSetupToken, code })
+    });
+    const data = await res.json();
+    if (!data.success) {
+      alert(data.message || 'Kode OTP tidak cocok.');
+      return;
+    }
+
+    active2faSetupToken = null;
+    latestRecoveryCodes = data.recoveryCodes || [];
+    currentUser.totp_enabled = true;
+    renderUserHeader(currentUser);
+
+    const step2 = document.getElementById('sec2faStep2');
+    const step3 = document.getElementById('sec2faStep3Recovery');
+    const badge = document.getElementById('sec2faStatusBadge');
+    if (badge) {
+      badge.className = 'badge bg-green-lt';
+      badge.textContent = '2FA Aktif & Terlindungi';
+    }
+    if (step2) step2.style.display = 'none';
+    if (step3) {
+      step3.style.display = 'block';
+      step3.innerHTML = `
+        <div style="background:#fefce8; border:1px solid #fde047; border-radius:10px; padding:12px;">
+          <div style="font-weight:800; font-size:0.84rem; color:#854d0e; margin-bottom:4px;">
+            <i class="ti ti-alert-triangle"></i> Simpan 8 Kode Pemulihan Darurat Ini!
+          </div>
+          <p style="font-size:0.75rem; color:#713f12; margin-bottom:8px;">
+            Kode ini hanya ditampilkan <strong>satu kali</strong>. Simpan di tempat aman untuk login darurat jika HP Authenticator Anda hilang (tiap kode hanya bisa dipakai 1x).
+          </p>
+          <div class="recovery-codes-grid">
+            ${latestRecoveryCodes.map(c => `<div class="recovery-code-pill">${escapeHtml(c)}</div>`).join('')}
+          </div>
+          <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="copyRecoveryCodes()"><i class="ti ti-copy"></i> Salin Semua</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="downloadRecoveryCodes()"><i class="ti ti-download"></i> Unduh (.txt)</button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="render2faControlArea()">Saya Sudah Simpan</button>
+          </div>
+        </div>
+      `;
+    }
+    loadActiveSessions();
+    showNotification('Autentikasi 2 Langkah (2FA) berhasil diaktifkan!');
+  } catch {
+    alert('Gangguan jaringan saat mengaktifkan 2FA.');
+  }
+}
+window.confirmEnable2fa = confirmEnable2fa;
+
+function copyRecoveryCodes() {
+  if (!latestRecoveryCodes.length) return;
+  navigator.clipboard?.writeText(latestRecoveryCodes.join('\n')).then(() => {
+    showNotification('8 kode pemulihan disalin ke clipboard.');
+  }).catch(() => {
+    alert(latestRecoveryCodes.join('\n'));
+  });
+}
+window.copyRecoveryCodes = copyRecoveryCodes;
+
+function downloadRecoveryCodes() {
+  if (!latestRecoveryCodes.length) return;
+  const content = [
+    'KODE PEMULIHAN DARURAT 2FA - si-DD SMAN 1 GIANYAR',
+    `Akun: ${currentUser ? currentUser.nama_lengkap : ''}`,
+    `Tanggal Dibuat: ${new Date().toLocaleString('id-ID')}`,
+    '--------------------------------------------------',
+    ...latestRecoveryCodes,
+    '--------------------------------------------------',
+    'Simpan dokumen ini di tempat aman. Setiap kode hanya berlaku 1x.'
+  ].join('\n');
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `recovery-codes-sidd-${Date.now()}.txt`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+window.downloadRecoveryCodes = downloadRecoveryCodes;
+
+async function handleDisable2fa() {
+  const pass = document.getElementById('disable2faPass')?.value || '';
+  const code = document.getElementById('disable2faCode')?.value.trim() || '';
+  if (!pass || !code) {
+    alert('Masukkan kata sandi dan kode OTP/pemulihan 2FA saat ini.');
+    return;
+  }
+
+  try {
+    const res = await fetch('/api/auth/2fa/disable', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: pass, code })
+    });
+    const data = await res.json();
+    if (!data.success) {
+      alert(data.message || 'Gagal menonaktifkan 2FA.');
+      return;
+    }
+    currentUser.totp_enabled = false;
+    renderUserHeader(currentUser);
+    render2faControlArea();
+    loadActiveSessions();
+    showNotification('2FA berhasil dinonaktifkan.');
+  } catch {
+    alert('Gangguan jaringan saat menonaktifkan 2FA.');
+  }
+}
+window.handleDisable2fa = handleDisable2fa;
+
+async function loadActiveSessions() {
+  const container = document.getElementById('secSessionsList');
+  if (!container) return;
+  container.innerHTML = '<div style="font-size:0.8rem; color:var(--text-muted);">Memuat sesi aktif...</div>';
+
+  try {
+    const res = await fetch('/api/auth/sessions');
+    const data = await res.json();
+    if (!data.success || !Array.isArray(data.sessions)) {
+      container.innerHTML = '<div style="font-size:0.8rem; color:var(--rose);">Gagal memuat sesi.</div>';
+      return;
+    }
+    if (data.sessions.length === 0) {
+      container.innerHTML = '<div style="font-size:0.8rem; color:var(--text-muted);">Tidak ada sesi aktif.</div>';
+      return;
+    }
+    container.innerHTML = data.sessions.map(s => {
+      const lastAct = s.last_activity_at ? new Date(s.last_activity_at).toLocaleString('id-ID') : '-';
+      return `
+        <div class="session-item-card ${s.is_current ? 'is-current' : ''}">
+          <div>
+            <div style="font-weight:700; font-size:0.82rem; color:var(--text-main);">
+              <i class="ti ti-device-laptop"></i> ${escapeHtml(s.device_label || 'Browser')}
+              ${s.is_current ? '<span class="badge bg-green-lt" style="font-size:0.65rem; margin-left:6px;">Perangkat Ini</span>' : ''}
+            </div>
+            <div style="font-size:0.73rem; color:var(--text-muted); margin-top:2px;">
+              IP: <code>${escapeHtml(s.ip_address || '-')}</code> • Aktivitas terakhir: ${escapeHtml(lastAct)}
+            </div>
+          </div>
+          ${!s.is_current ? `
+            <button type="button" class="btn btn-outline-danger btn-sm" onclick="revokeSession('${escapeHtml(s.sessionId)}')">
+              Cabut
+            </button>
+          ` : ''}
+        </div>
+      `;
+    }).join('');
+  } catch {
+    container.innerHTML = '<div style="font-size:0.8rem; color:var(--rose);">Gagal terhubung ke server.</div>';
+  }
+}
+window.loadActiveSessions = loadActiveSessions;
+
+async function revokeSession(prefix) {
+  try {
+    const res = await fetch(`/api/auth/sessions/${encodeURIComponent(prefix)}`, { method: 'DELETE' });
+    const data = await res.json();
+    if (data.success) {
+      showNotification('Sesi perangkat berhasil dicabut.');
+      loadActiveSessions();
+    } else {
+      alert(data.message || 'Gagal mencabut sesi.');
+    }
+  } catch {
+    alert('Gangguan jaringan.');
+  }
+}
+window.revokeSession = revokeSession;
+
+async function revokeAllOtherSessions() {
+  try {
+    const res = await fetch('/api/auth/sessions/revoke-others', { method: 'POST' });
+    const data = await res.json();
+    if (data.success) {
+      showNotification(data.message || 'Seluruh sesi perangkat lain diputus.');
+      loadActiveSessions();
+    } else {
+      alert(data.message || 'Gagal memutus sesi lain.');
+    }
+  } catch {
+    alert('Gangguan jaringan.');
+  }
+}
+window.revokeAllOtherSessions = revokeAllOtherSessions;
+
+// Auto-Lock / Idle Timeout Monitor (Peringatan menit 28, Auto-Logout menit 30)
+function startIdleSecurityMonitor() {
+  if (idleMonitorStarted) return;
+  idleMonitorStarted = true;
+
+  const touchActivity = () => {
+    lastUserActivityAt = Date.now();
+  };
+  ['pointerdown', 'keydown', 'scroll'].forEach(evt => {
+    window.addEventListener(evt, touchActivity, { passive: true });
+  });
+
+  setInterval(async () => {
+    if (!currentUser) return;
+    const idleMs = Date.now() - lastUserActivityAt;
+
+    if (idleMs >= 30 * 60 * 1000) {
+      try {
+        await fetch('/api/auth/logout', { method: 'POST' });
+      } catch {
+        // Abaikan error jaringan saat auto logout
+      }
+      showLoginScreen();
+      if (typeof Swal !== 'undefined') {
+        Swal.fire({
+          icon: 'info',
+          title: 'Sesi Berakhir Otomatis',
+          text: 'Anda otomatis dikeluarkan setelah 30 menit tidak aktif demi keamanan data keuangan.'
+        });
+      }
+      return;
+    }
+
+    if (idleMs >= 28 * 60 * 1000 && !idleWarningShown && typeof Swal !== 'undefined') {
+      idleWarningShown = true;
+      const res = await Swal.fire({
+        icon: 'warning',
+        title: 'Sesi Akan Berakhir',
+        text: 'Anda tidak aktif selama hampir 30 menit. Lanjutkan sesi kerja Anda?',
+        showCancelButton: true,
+        confirmButtonColor: '#059669',
+        confirmButtonText: 'Lanjutkan Sesi',
+        cancelButtonText: 'Keluar Sekarang',
+        timer: 110000
+      });
+      if (res.isConfirmed) {
+        lastUserActivityAt = Date.now();
+        idleWarningShown = false;
+        fetch('/api/auth/active-user').catch(() => {});
+      } else if (res.dismiss === Swal.DismissReason.cancel) {
+        await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+        showLoginScreen();
+      }
+    }
+  }, 30 * 1000);
 }
 
 // --- 3. Financial Summary Stats & Pos Anggaran ---

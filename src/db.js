@@ -2,36 +2,32 @@ const { DatabaseSync } = require('node:sqlite');
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
+const {
+  encryptSecret,
+  decryptSecret,
+  hashPassword,
+  isHashedPassword,
+  needsPasswordRehash,
+  verifyPassword,
+  verifyDummyPassword,
+  validatePasswordStrength,
+  generateOpaqueToken,
+  hashToken,
+  hashRecoveryCode,
+  generateRecoveryCodes,
+  verifyTotpCode,
+  parseDeviceLabel
+} = require('./security');
+
+const SESSION_ABSOLUTE_TTL_MS = 12 * 60 * 60 * 1000; // 12 jam
+const SESSION_IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 30 menit idle
+const CHALLENGE_2FA_TTL_MS = 5 * 60 * 1000; // 5 menit
 
 const dbPath = path.join(__dirname, '..', 'rab_sekolah.db');
 const db = new DatabaseSync(dbPath);
 
 // Enable WAL mode & foreign keys
 db.exec('PRAGMA foreign_keys = ON;');
-
-// ---- Keamanan Kata Sandi (scrypt + salt acak) ----
-function hashPassword(plain) {
-  const salt = crypto.randomBytes(16);
-  const hash = crypto.scryptSync(String(plain), salt, 64);
-  return 'scrypt$' + salt.toString('hex') + '$' + hash.toString('hex');
-}
-
-function isHashedPassword(stored) {
-  return typeof stored === 'string' && stored.startsWith('scrypt$');
-}
-
-function verifyPassword(plain, stored) {
-  if (!isHashedPassword(stored)) {
-    // Kompatibilitas data lama (teks biasa) - akan di-upgrade otomatis saat login
-    const a = Buffer.from(String(plain));
-    const b = Buffer.from(String(stored || ''));
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
-  }
-  const [, saltHex, hashHex] = stored.split('$');
-  const expected = Buffer.from(hashHex, 'hex');
-  const actual = crypto.scryptSync(String(plain), Buffer.from(saltHex, 'hex'), expected.length);
-  return crypto.timingSafeEqual(actual, expected);
-}
 
 function initDatabase() {
   db.exec(`
@@ -394,9 +390,51 @@ function initDatabase() {
   `).run();
 
   // Migrasi keamanan: enkripsi (hash) semua kata sandi yang masih teks biasa
-  const legacyUsers = db.prepare("SELECT id, password FROM users WHERE password IS NULL OR password NOT LIKE 'scrypt$%'").all();
+  const legacyUsers = db.prepare("SELECT id, password FROM users WHERE password IS NULL OR (password NOT LIKE 'scrypt$%' AND password NOT LIKE 'scrypt2$%')").all();
   const updPass = db.prepare('UPDATE users SET password = ? WHERE id = ?');
   legacyUsers.forEach(u => updPass.run(hashPassword(u.password || 'password123'), u.id));
+
+  // Migrasi keamanan tingkat tinggi untuk users, user_sessions, 2FA, dan recovery codes
+  const userCols = db.prepare('PRAGMA table_info(users)').all().map(x => x.name);
+  if (!userCols.includes('failed_login_count')) db.exec('ALTER TABLE users ADD COLUMN failed_login_count INTEGER DEFAULT 0;');
+  if (!userCols.includes('locked_until')) db.exec('ALTER TABLE users ADD COLUMN locked_until TEXT;');
+  if (!userCols.includes('must_change_password')) db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER DEFAULT 0;');
+  if (!userCols.includes('totp_secret_enc')) db.exec('ALTER TABLE users ADD COLUMN totp_secret_enc TEXT;');
+  if (!userCols.includes('totp_enabled')) db.exec('ALTER TABLE users ADD COLUMN totp_enabled INTEGER DEFAULT 0;');
+  if (!userCols.includes('totp_last_step')) db.exec('ALTER TABLE users ADD COLUMN totp_last_step INTEGER DEFAULT 0;');
+  if (!userCols.includes('password_changed_at')) db.exec('ALTER TABLE users ADD COLUMN password_changed_at TEXT;');
+
+  const sessCols = db.prepare('PRAGMA table_info(user_sessions)').all().map(x => x.name);
+  if (!sessCols.includes('csrf_token')) db.exec('ALTER TABLE user_sessions ADD COLUMN csrf_token TEXT;');
+  if (!sessCols.includes('ip_address')) db.exec('ALTER TABLE user_sessions ADD COLUMN ip_address TEXT;');
+  if (!sessCols.includes('user_agent')) db.exec('ALTER TABLE user_sessions ADD COLUMN user_agent TEXT;');
+  if (!sessCols.includes('last_activity_at')) db.exec('ALTER TABLE user_sessions ADD COLUMN last_activity_at TEXT;');
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS auth_2fa_challenges (
+      token_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ip_address TEXT,
+      user_agent TEXT,
+      attempts INTEGER DEFAULT 0,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS user_recovery_codes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      code_hash TEXT NOT NULL,
+      used_at TEXT
+    );
+  `);
+
+  // Bersihkan sesi teks mentah lama yang belum memiliki csrf_token
+  try {
+    db.prepare('DELETE FROM user_sessions WHERE csrf_token IS NULL').run();
+  } catch {
+    // Abaikan jika baru dibuat
+  }
 
   // Token akses acak untuk dokumen cetak (tidak bisa ditebak)
   const pkColsExisting = db.prepare('PRAGMA table_info(pengajuan_kegiatan)').all().map(x => x.name);
@@ -894,19 +932,46 @@ function updatePosAnggaran(id, {
   return getPosAnggaranById(id);
 }
 
+function formatSafeUser(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    nama_lengkap: row.nama_lengkap,
+    nip: row.nip,
+    email: row.email,
+    role: row.role,
+    unit_bagian: row.unit_bagian,
+    totp_enabled: Boolean(row.totp_enabled),
+    must_change_password: Boolean(row.must_change_password)
+  };
+}
+
 function getAllUsers() {
   // Sembunyikan akun Admin dari seluruh daftar pengguna tampilan
-  return db.prepare("SELECT id, nama_lengkap, nip, email, role, unit_bagian FROM users WHERE role != 'ADMIN' ORDER BY id ASC").all();
+  return db.prepare(`
+    SELECT id, nama_lengkap, nip, email, role, unit_bagian, totp_enabled, must_change_password, failed_login_count, locked_until
+    FROM users WHERE role != 'ADMIN' ORDER BY id ASC
+  `).all().map(r => ({
+    ...formatSafeUser(r),
+    failed_login_count: Number(r.failed_login_count || 0),
+    locked_until: r.locked_until || null
+  }));
 }
 
 function getUserById(id) {
-  return db.prepare('SELECT id, nama_lengkap, nip, email, role, unit_bagian FROM users WHERE id = ?').get(id);
+  const row = db.prepare(`
+    SELECT id, nama_lengkap, nip, email, role, unit_bagian, totp_enabled, must_change_password
+    FROM users WHERE id = ?
+  `).get(id);
+  return formatSafeUser(row);
 }
 
-// Autentikasi Pengguna & Manajemen Sesi Login Resmi
-function authenticateUser(identifier, password) {
+// Autentikasi Pengguna & Manajemen Sesi Login Resmi (Anti Brute-Force, Scrypt2, & Lockout)
+function authenticateUser(identifier, password, meta = {}) {
   if (!identifier || !password) {
-    throw new Error('Username/Email/NIP dan kata sandi wajib diisi.');
+    const err = new Error('Username/Email/NIP dan kata sandi wajib diisi.');
+    err.statusCode = 400;
+    throw err;
   }
 
   const cleanIdent = identifier.trim().toLowerCase();
@@ -923,40 +988,352 @@ function authenticateUser(identifier, password) {
   `).get(cleanIdent, identifier.trim(), cleanIdent, cleanIdent, cleanIdent, cleanIdent, cleanIdent, cleanIdent);
 
   if (!user) {
-    throw new Error('Akun tidak terdaftar. Periksa kembali Username, Email, atau NIP Anda.');
+    verifyDummyPassword(password);
+    logSystemActivity({
+      tipe_aksi: 'KEAMANAN',
+      aktivitas: `LOGIN GAGAL: Percobaan masuk dengan identitas tidak dikenal ("${identifier.trim().slice(0, 80)}").`,
+      ip_address: meta.ip || null,
+      user_agent: meta.ua || null
+    });
+    const err = new Error('Username/Email/NIP atau kata sandi salah.');
+    err.statusCode = 401;
+    throw err;
+  }
+
+  // Cek apakah akun sedang terkunci
+  if (user.locked_until) {
+    const untilMs = Date.parse(user.locked_until);
+    if (!Number.isNaN(untilMs) && untilMs > Date.now()) {
+      const sisaMenit = Math.max(1, Math.ceil((untilMs - Date.now()) / 60000));
+      logSystemActivity({
+        user_id: user.id,
+        tipe_aksi: 'KEAMANAN',
+        aktivitas: `AKSES TERKUNCI: Percobaan login ditolak pada akun "${user.nama_lengkap}" karena masih terkunci (${sisaMenit} menit tersisa).`,
+        ip_address: meta.ip || null,
+        user_agent: meta.ua || null
+      });
+      const err = new Error(`Akun terkunci sementara karena terlalu banyak percobaan gagal. Coba lagi dalam ${sisaMenit} menit atau hubungi Pimpinan/Admin.`);
+      err.statusCode = 423;
+      throw err;
+    }
   }
 
   if (!verifyPassword(password, user.password || '')) {
-    throw new Error('Kata sandi yang Anda masukkan salah.');
+    const nextFail = Number(user.failed_login_count || 0) + 1;
+    let lockMinutes = 0;
+    if (nextFail >= 10) lockMinutes = 60;
+    else if (nextFail >= 8) lockMinutes = 30;
+    else if (nextFail >= 5) lockMinutes = 15;
+
+    const lockedUntilIso = lockMinutes > 0
+      ? new Date(Date.now() + lockMinutes * 60 * 1000).toISOString()
+      : null;
+
+    db.prepare('UPDATE users SET failed_login_count = ?, locked_until = ? WHERE id = ?')
+      .run(nextFail, lockedUntilIso, user.id);
+
+    logSystemActivity({
+      user_id: user.id,
+      tipe_aksi: 'KEAMANAN',
+      aktivitas: lockMinutes > 0
+        ? `AKUN TERKUNCI (${lockMinutes} MENIT): Akun "${user.nama_lengkap}" dikunci setelah ${nextFail}x salah kata sandi.`
+        : `LOGIN GAGAL (${nextFail}/5): Kata sandi salah untuk akun "${user.nama_lengkap}".`,
+      ip_address: meta.ip || null,
+      user_agent: meta.ua || null
+    });
+
+    if (lockMinutes > 0) {
+      const err = new Error(`Akun terkunci sementara selama ${lockMinutes} menit karena ${nextFail}x percobaan login gagal. Hubungi Pimpinan/Admin untuk buka kunci.`);
+      err.statusCode = 423;
+      throw err;
+    }
+
+    const sisa = 5 - nextFail;
+    const err = new Error(`Username/Email/NIP atau kata sandi salah.${sisa > 0 && nextFail >= 2 ? ` (Sisa ${sisa} percobaan sebelum akun terkunci sementara)` : ''}`);
+    err.statusCode = 401;
+    throw err;
   }
-  // Upgrade otomatis data lama (teks biasa) menjadi hash
-  if (!isHashedPassword(user.password)) {
+
+  // Login sandi berhasil -> reset counter gagal & upgrade hash jika masih format lama
+  if (Number(user.failed_login_count || 0) > 0 || user.locked_until) {
+    db.prepare('UPDATE users SET failed_login_count = 0, locked_until = NULL WHERE id = ?').run(user.id);
+  }
+  if (needsPasswordRehash(user.password)) {
     db.prepare('UPDATE users SET password = ? WHERE id = ?').run(hashPassword(password), user.id);
   }
 
-  const { password: _, ...userSafe } = user;
-  return userSafe;
+  return formatSafeUser(user);
 }
 
-function createSession(userId) {
-  const token = crypto.randomBytes(32).toString('hex');
+function createSession(userId, meta = {}) {
+  const rawToken = generateOpaqueToken(32);
+  const csrfToken = generateOpaqueToken(24);
+  const tokenHash = hashToken(rawToken);
+  const nowIso = new Date().toISOString();
+  const expiresIso = new Date(Date.now() + SESSION_ABSOLUTE_TTL_MS).toISOString();
+
   db.prepare(`
-    INSERT INTO user_sessions (token, user_id)
-    VALUES (?, ?)
-  `).run(token, userId);
-  return token;
+    INSERT INTO user_sessions (token, user_id, csrf_token, ip_address, user_agent, created_at, last_activity_at, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(tokenHash, userId, csrfToken, meta.ip || null, meta.ua || null, nowIso, nowIso, expiresIso);
+
+  return { token: rawToken, csrfToken, expiresAt: expiresIso };
 }
 
-function getUserBySessionToken(token) {
-  if (!token) return null;
+function getSessionContextByToken(rawToken) {
+  if (!rawToken || typeof rawToken !== 'string') return null;
+  const tokenHash = hashToken(rawToken);
   const row = db.prepare(`
-    SELECT u.id, u.nama_lengkap, u.nip, u.email, u.role, u.unit_bagian
+    SELECT s.token AS token_hash, s.csrf_token, s.ip_address, s.user_agent, s.created_at, s.last_activity_at, s.expires_at,
+           u.id, u.nama_lengkap, u.nip, u.email, u.role, u.unit_bagian, u.totp_enabled, u.must_change_password
     FROM user_sessions s
     JOIN users u ON s.user_id = u.id
     WHERE s.token = ?
-  `).get(token);
+  `).get(tokenHash);
 
-  return row || null;
+  if (!row || !row.csrf_token) return null;
+
+  const now = Date.now();
+  const expiresMs = Date.parse(row.expires_at || '');
+  const lastActMs = Date.parse(row.last_activity_at || row.created_at || '');
+
+  if (
+    Number.isNaN(expiresMs) || expiresMs <= now ||
+    Number.isNaN(lastActMs) || (now - lastActMs) > SESSION_IDLE_TIMEOUT_MS
+  ) {
+    db.prepare('DELETE FROM user_sessions WHERE token = ?').run(tokenHash);
+    return null;
+  }
+
+  let effectiveLastActivity = row.last_activity_at;
+  if (now - lastActMs > 60 * 1000) {
+    effectiveLastActivity = new Date(now).toISOString();
+    db.prepare('UPDATE user_sessions SET last_activity_at = ? WHERE token = ?').run(effectiveLastActivity, tokenHash);
+  }
+
+  return {
+    user: formatSafeUser(row),
+    session: {
+      tokenHash,
+      csrfToken: row.csrf_token,
+      createdAt: row.created_at,
+      lastActivityAt: effectiveLastActivity,
+      expiresAt: row.expires_at,
+      ipAddress: row.ip_address || '-',
+      userAgent: row.user_agent || ''
+    }
+  };
+}
+
+function getUserBySessionToken(token) {
+  const ctx = getSessionContextByToken(token);
+  return ctx ? ctx.user : null;
+}
+
+function create2faChallenge(userId, meta = {}) {
+  const rawChallenge = generateOpaqueToken(32);
+  const tokenHash = hashToken(rawChallenge);
+  const nowIso = new Date().toISOString();
+  const expiresIso = new Date(Date.now() + CHALLENGE_2FA_TTL_MS).toISOString();
+  db.prepare(`
+    INSERT INTO auth_2fa_challenges (token_hash, user_id, ip_address, user_agent, attempts, expires_at, created_at)
+    VALUES (?, ?, ?, ?, 0, ?, ?)
+  `).run(tokenHash, userId, meta.ip || null, meta.ua || null, expiresIso, nowIso);
+  return rawChallenge;
+}
+
+function verify2faChallenge(rawChallenge, code, meta = {}) {
+  if (!rawChallenge || !code) {
+    throw new Error('Token sesi 2FA dan kode verifikasi wajib diisi.');
+  }
+  const tokenHash = hashToken(rawChallenge);
+  const challenge = db.prepare('SELECT * FROM auth_2fa_challenges WHERE token_hash = ?').get(tokenHash);
+  if (!challenge) {
+    throw new Error('Sesi verifikasi 2 langkah tidak ditemukan atau sudah kedaluwarsa. Silakan login ulang.');
+  }
+  if (Date.parse(challenge.expires_at) <= Date.now()) {
+    db.prepare('DELETE FROM auth_2fa_challenges WHERE token_hash = ?').run(tokenHash);
+    throw new Error('Waktu verifikasi 2FA habis (maks. 5 menit). Silakan login ulang.');
+  }
+  if (Number(challenge.attempts || 0) >= 5) {
+    db.prepare('DELETE FROM auth_2fa_challenges WHERE token_hash = ?').run(tokenHash);
+    throw new Error('Terlalu banyak percobaan kode 2FA salah. Silakan login ulang.');
+  }
+
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(challenge.user_id);
+  if (!user || !user.totp_enabled || !user.totp_secret_enc) {
+    db.prepare('DELETE FROM auth_2fa_challenges WHERE token_hash = ?').run(tokenHash);
+    throw new Error('Konfigurasi 2FA pengguna tidak ditemukan.');
+  }
+
+  const cleanInput = String(code).trim();
+  const isSixDigits = /^\d{6}$/.test(cleanInput.replace(/\s+/g, ''));
+
+  if (isSixDigits) {
+    const secretBase32 = decryptSecret(user.totp_secret_enc);
+    const res = verifyTotpCode(secretBase32, cleanInput, 1, Number(user.totp_last_step || 0));
+    if (res.valid) {
+      db.prepare('UPDATE users SET totp_last_step = ? WHERE id = ?').run(res.step, user.id);
+      db.prepare('DELETE FROM auth_2fa_challenges WHERE token_hash = ?').run(tokenHash);
+      return { user: formatSafeUser(user), usedRecoveryCode: false };
+    }
+    if (res.replay) {
+      throw new Error('Kode OTP tersebut sudah digunakan. Tunggu kode 6 digit berikutnya pada aplikasi Authenticator.');
+    }
+  } else {
+    const recHash = hashRecoveryCode(cleanInput);
+    const recRow = db.prepare(`
+      SELECT id FROM user_recovery_codes
+      WHERE user_id = ? AND code_hash = ? AND used_at IS NULL
+      LIMIT 1
+    `).get(user.id, recHash);
+    if (recRow) {
+      db.prepare('UPDATE user_recovery_codes SET used_at = ? WHERE id = ?').run(new Date().toISOString(), recRow.id);
+      db.prepare('DELETE FROM auth_2fa_challenges WHERE token_hash = ?').run(tokenHash);
+      logSystemActivity({
+        user_id: user.id,
+        tipe_aksi: 'KEAMANAN',
+        aktivitas: `RECOVERY CODE 2FA DIGUNAKAN: Pengguna "${user.nama_lengkap}" masuk menggunakan kode pemulihan darurat.`,
+        ip_address: meta.ip || null,
+        user_agent: meta.ua || null
+      });
+      return { user: formatSafeUser(user), usedRecoveryCode: true };
+    }
+  }
+
+  const nextAttempts = Number(challenge.attempts || 0) + 1;
+  if (nextAttempts >= 5) {
+    db.prepare('DELETE FROM auth_2fa_challenges WHERE token_hash = ?').run(tokenHash);
+  } else {
+    db.prepare('UPDATE auth_2fa_challenges SET attempts = ? WHERE token_hash = ?').run(nextAttempts, tokenHash);
+  }
+  logSystemActivity({
+    user_id: user.id,
+    tipe_aksi: 'KEAMANAN',
+    aktivitas: `2FA GAGAL (${nextAttempts}/5): Kode OTP/pemulihan salah pada verifikasi login "${user.nama_lengkap}".`,
+    ip_address: meta.ip || null,
+    user_agent: meta.ua || null
+  });
+  throw new Error('Kode OTP 2FA atau kode pemulihan tidak valid.');
+}
+
+function enableUser2fa(userId, secretBase32, otpCode, currentRawToken = null, meta = {}) {
+  const res = verifyTotpCode(secretBase32, otpCode, 1, 0);
+  if (!res.valid) {
+    throw new Error('Kode OTP 6 digit tidak cocok. Pastikan jam di HP Anda sudah sinkron otomatis.');
+  }
+
+  const encSecret = encryptSecret(secretBase32);
+  const recoveryCodes = generateRecoveryCodes(8);
+
+  db.prepare(`
+    UPDATE users
+    SET totp_secret_enc = ?, totp_enabled = 1, totp_last_step = ?
+    WHERE id = ?
+  `).run(encSecret, res.step, userId);
+
+  db.prepare('DELETE FROM user_recovery_codes WHERE user_id = ?').run(userId);
+  const insRec = db.prepare('INSERT INTO user_recovery_codes (user_id, code_hash) VALUES (?, ?)');
+  recoveryCodes.forEach(c => insRec.run(userId, hashRecoveryCode(c)));
+
+  deleteAllUserSessions(userId, currentRawToken);
+
+  const user = getUserById(userId);
+  logSystemActivity({
+    user_id: userId,
+    tipe_aksi: 'KEAMANAN',
+    aktivitas: `2FA DIAKTIFKAN: Autentikasi 2 Langkah (TOTP) berhasil diaktifkan pada akun "${user ? user.nama_lengkap : userId}".`,
+    ip_address: meta.ip || null,
+    user_agent: meta.ua || null
+  });
+
+  return { recoveryCodes };
+}
+
+function disableUser2fa(userId, password, code, currentRawToken = null, meta = {}) {
+  if (!password || !code) {
+    throw new Error('Kata sandi akun dan kode OTP/pemulihan 2FA wajib diisi untuk menonaktifkan 2FA.');
+  }
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+  if (!user) throw new Error('Pengguna tidak ditemukan.');
+  if (!user.totp_enabled || !user.totp_secret_enc) {
+    throw new Error('2FA saat ini tidak aktif pada akun Anda.');
+  }
+  if (!verifyPassword(password, user.password || '')) {
+    throw new Error('Kata sandi akun salah.');
+  }
+
+  const cleanInput = String(code).trim();
+  const isSixDigits = /^\d{6}$/.test(cleanInput.replace(/\s+/g, ''));
+  let verified = false;
+  if (isSixDigits) {
+    const secretBase32 = decryptSecret(user.totp_secret_enc);
+    const res = verifyTotpCode(secretBase32, cleanInput, 1, Number(user.totp_last_step || 0));
+    verified = res.valid;
+  } else {
+    const recHash = hashRecoveryCode(cleanInput);
+    const recRow = db.prepare('SELECT id FROM user_recovery_codes WHERE user_id = ? AND code_hash = ? AND used_at IS NULL').get(userId, recHash);
+    if (recRow) verified = true;
+  }
+
+  if (!verified) {
+    throw new Error('Kode OTP 2FA atau kode pemulihan tidak valid.');
+  }
+
+  db.prepare('UPDATE users SET totp_enabled = 0, totp_secret_enc = NULL, totp_last_step = 0 WHERE id = ?').run(userId);
+  db.prepare('DELETE FROM user_recovery_codes WHERE user_id = ?').run(userId);
+  deleteAllUserSessions(userId, currentRawToken);
+
+  logSystemActivity({
+    user_id: userId,
+    tipe_aksi: 'KEAMANAN',
+    aktivitas: `2FA DINONAKTIFKAN: Autentikasi 2 Langkah dimatikan oleh "${user.nama_lengkap}".`,
+    ip_address: meta.ip || null,
+    user_agent: meta.ua || null
+  });
+
+  return { success: true };
+}
+
+function unlockUserAccount(targetUserId, callerUser) {
+  if (!callerUser || !['ANALISIS_SDM', 'KEPALA_SEKOLAH', 'ADMIN'].includes(callerUser.role)) {
+    throw new Error('Hanya Analisis SDM, Kepala Sekolah, dan Administrator yang berhak membuka kunci akun.');
+  }
+  const target = db.prepare('SELECT id, nama_lengkap, role FROM users WHERE id = ?').get(targetUserId);
+  if (!target) throw new Error('Akun pengguna tidak ditemukan.');
+  if (target.role === 'ADMIN' && callerUser.role !== 'ADMIN') {
+    throw new Error('Dilarang mengubah status akun Administrator Utama.');
+  }
+
+  db.prepare('UPDATE users SET failed_login_count = 0, locked_until = NULL WHERE id = ?').run(targetUserId);
+  logSystemActivity({
+    user_id: callerUser.id,
+    tipe_aksi: 'AKUN',
+    aktivitas: `BUKA KUNCI AKUN: Akun "${target.nama_lengkap}" dibuka kuncinya oleh ${callerUser.nama_lengkap} (${callerUser.role}).`
+  });
+  return { success: true, message: `Kunci akun ${target.nama_lengkap} berhasil dibuka.` };
+}
+
+function adminResetUser2fa(targetUserId, callerUser) {
+  if (!callerUser || !['ANALISIS_SDM', 'KEPALA_SEKOLAH', 'ADMIN'].includes(callerUser.role)) {
+    throw new Error('Hanya Analisis SDM, Kepala Sekolah, dan Administrator yang berhak mereset 2FA pengguna.');
+  }
+  const target = db.prepare('SELECT id, nama_lengkap, role FROM users WHERE id = ?').get(targetUserId);
+  if (!target) throw new Error('Akun pengguna tidak ditemukan.');
+  if (target.role === 'ADMIN' && callerUser.role !== 'ADMIN') {
+    throw new Error('Dilarang mereset 2FA Administrator Utama.');
+  }
+
+  db.prepare('UPDATE users SET totp_enabled = 0, totp_secret_enc = NULL, totp_last_step = 0 WHERE id = ?').run(targetUserId);
+  db.prepare('DELETE FROM user_recovery_codes WHERE user_id = ?').run(targetUserId);
+  deleteAllUserSessions(targetUserId, null);
+
+  logSystemActivity({
+    user_id: callerUser.id,
+    tipe_aksi: 'AKUN',
+    aktivitas: `RESET 2FA PENGGUNA: 2FA untuk "${target.nama_lengkap}" dinonaktifkan paksa oleh ${callerUser.nama_lengkap} (${callerUser.role}).`
+  });
+  return { success: true, message: `2FA untuk akun ${target.nama_lengkap} telah direset.` };
 }
 
 function createGuruUser({ nama_lengkap, nip, email, password, unit_bagian }, callerUser = null) {
@@ -984,14 +1361,19 @@ function createGuruUser({ nama_lengkap, nip, email, password, unit_bagian }, cal
     }
   }
 
-  const finalPass = (password && password.trim()) ? password.trim() : 'Dosman2026';
+  const customPassProvided = Boolean(password && password.trim());
+  if (customPassProvided && password.trim().length < 8) {
+    throw new Error('Kata sandi awal guru minimal 8 karakter.');
+  }
+  const finalPass = customPassProvided ? password.trim() : 'Dosman2026';
+  const mustChange = customPassProvided ? 0 : 1;
   const cleanUnit = (unit_bagian && unit_bagian.trim()) ? unit_bagian.trim() : 'Guru Mata Pelajaran';
 
   const stmt = db.prepare(`
-    INSERT INTO users (nama_lengkap, nip, email, password, role, unit_bagian)
-    VALUES (?, ?, ?, ?, 'GURU', ?)
+    INSERT INTO users (nama_lengkap, nip, email, password, role, unit_bagian, must_change_password)
+    VALUES (?, ?, ?, ?, 'GURU', ?, ?)
   `);
-  const info = stmt.run(nama_lengkap.trim(), cleanNip, cleanEmail, hashPassword(finalPass), cleanUnit);
+  const info = stmt.run(nama_lengkap.trim(), cleanNip, cleanEmail, hashPassword(finalPass), cleanUnit, mustChange);
   const newUserId = Number(info.lastInsertRowid);
 
   if (callerUser) {
@@ -1020,7 +1402,12 @@ function resetUserPassword(targetUserId, callerUser, newPassword = 'Dosman2026')
   }
 
   const finalPass = (newPassword && newPassword.trim()) ? newPassword.trim() : 'Dosman2026';
-  db.prepare('UPDATE users SET password = ? WHERE id = ?').run(hashPassword(finalPass), targetUserId);
+  db.prepare(`
+    UPDATE users
+    SET password = ?, must_change_password = 1, failed_login_count = 0, locked_until = NULL
+    WHERE id = ?
+  `).run(hashPassword(finalPass), targetUserId);
+  deleteAllUserSessions(targetUserId, null);
 
   logSystemActivity({
     user_id: callerUser.id,
@@ -1036,12 +1423,13 @@ function resetUserPassword(targetUserId, callerUser, newPassword = 'Dosman2026')
   };
 }
 
-function changeOwnPassword(userId, oldPassword, newPassword) {
+function changeOwnPassword(userId, oldPassword, newPassword, currentRawToken = null) {
   if (!oldPassword || !newPassword) {
     throw new Error('Kata sandi saat ini dan kata sandi baru wajib diisi.');
   }
-  if (newPassword.length < 6) {
-    throw new Error('Kata sandi baru minimal 6 karakter demi keamanan akun.');
+  const strength = validatePasswordStrength(newPassword);
+  if (!strength.valid) {
+    throw new Error(strength.message);
   }
 
   const user = db.prepare('SELECT id, nama_lengkap, password FROM users WHERE id = ?').get(userId);
@@ -1052,20 +1440,37 @@ function changeOwnPassword(userId, oldPassword, newPassword) {
   if (!verifyPassword(oldPassword, user.password || '')) {
     throw new Error('Kata sandi saat ini yang Anda masukkan salah.');
   }
+  if (verifyPassword(newPassword, user.password || '')) {
+    throw new Error('Kata sandi baru harus berbeda dari kata sandi saat ini.');
+  }
 
-  db.prepare('UPDATE users SET password = ? WHERE id = ?').run(hashPassword(newPassword), userId);
+  db.prepare(`
+    UPDATE users
+    SET password = ?, must_change_password = 0, password_changed_at = ?
+    WHERE id = ?
+  `).run(hashPassword(newPassword), new Date().toISOString(), userId);
+
+  // Putus seluruh sesi di perangkat lain demi keamanan
+  deleteAllUserSessions(userId, currentRawToken);
 
   logSystemActivity({
     user_id: userId,
     tipe_aksi: 'AKUN',
-    aktivitas: `GANTI KATA SANDI PRIBADI: Pengguna "${user.nama_lengkap}" berhasil memperbarui kata sandi mandiri.`
+    aktivitas: `GANTI KATA SANDI PRIBADI: Pengguna "${user.nama_lengkap}" berhasil memperbarui kata sandi mandiri dan sesi perangkat lain diputus.`
   });
 
   return { success: true, message: 'Kata sandi Anda berhasil diperbarui.' };
 }
 
 function getGuruAccountsList() {
-  return db.prepare("SELECT id, nama_lengkap, nip, email, role, unit_bagian FROM users WHERE role = 'GURU' ORDER BY id ASC").all();
+  return db.prepare(`
+    SELECT id, nama_lengkap, nip, email, role, unit_bagian, totp_enabled, must_change_password, failed_login_count, locked_until
+    FROM users WHERE role = 'GURU' ORDER BY id ASC
+  `).all().map(r => ({
+    ...formatSafeUser(r),
+    failed_login_count: Number(r.failed_login_count || 0),
+    locked_until: r.locked_until || null
+  }));
 }
 
 function getUserStats() {
@@ -1074,9 +1479,68 @@ function getUserStats() {
   return { totalGuru, totalAll };
 }
 
-function deleteSession(token) {
-  if (!token) return;
-  db.prepare(`DELETE FROM user_sessions WHERE token = ?`).run(token);
+function deleteSession(rawToken) {
+  if (!rawToken) return;
+  db.prepare('DELETE FROM user_sessions WHERE token = ?').run(hashToken(rawToken));
+}
+
+function deleteAllUserSessions(userId, exceptRawToken = null) {
+  if (!userId) return;
+  if (exceptRawToken) {
+    db.prepare('DELETE FROM user_sessions WHERE user_id = ? AND token != ?')
+      .run(userId, hashToken(exceptRawToken));
+  } else {
+    db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(userId);
+  }
+}
+
+function getUserActiveSessions(userId, currentRawToken = null) {
+  const now = Date.now();
+  const currentHash = currentRawToken ? hashToken(currentRawToken) : null;
+  const rows = db.prepare(`
+    SELECT token, ip_address, user_agent, created_at, last_activity_at, expires_at
+    FROM user_sessions
+    WHERE user_id = ?
+    ORDER BY COALESCE(last_activity_at, created_at) DESC
+  `).all(userId);
+
+  return rows
+    .filter(r => {
+      const expMs = Date.parse(r.expires_at || '');
+      const lastMs = Date.parse(r.last_activity_at || r.created_at || '');
+      return !Number.isNaN(expMs) && expMs > now && !Number.isNaN(lastMs) && (now - lastMs) <= SESSION_IDLE_TIMEOUT_MS;
+    })
+    .map(r => ({
+      sessionId: r.token.slice(0, 16),
+      ip_address: r.ip_address || '-',
+      device_label: parseDeviceLabel(r.user_agent),
+      created_at: r.created_at,
+      last_activity_at: r.last_activity_at || r.created_at,
+      expires_at: r.expires_at,
+      is_current: Boolean(currentHash && r.token === currentHash)
+    }));
+}
+
+function revokeUserSessionByPrefix(userId, prefix) {
+  const cleanPrefix = String(prefix || '').replace(/[^a-f0-9]/gi, '').toLowerCase();
+  if (cleanPrefix.length < 8) {
+    throw new Error('ID sesi tidak valid.');
+  }
+  const info = db.prepare('DELETE FROM user_sessions WHERE user_id = ? AND token LIKE ?')
+    .run(userId, `${cleanPrefix}%`);
+  return { deleted: Number(info.changes || 0) };
+}
+
+function purgeExpiredSessions() {
+  const nowIso = new Date().toISOString();
+  const idleCutoffIso = new Date(Date.now() - SESSION_IDLE_TIMEOUT_MS).toISOString();
+  try {
+    db.prepare('DELETE FROM user_sessions WHERE expires_at <= ? OR COALESCE(last_activity_at, created_at) <= ?')
+      .run(nowIso, idleCutoffIso);
+    db.prepare('DELETE FROM auth_2fa_challenges WHERE expires_at <= ?').run(nowIso);
+  } catch (err) {
+    console.warn('[db] Gagal membersihkan sesi kedaluwarsa:', err.message);
+  }
 }
 
 function getSystemSummary(tahunAjaran = null) {
@@ -2710,8 +3174,19 @@ module.exports = {
   changeOwnPassword,
   authenticateUser,
   createSession,
+  getSessionContextByToken,
   getUserBySessionToken,
   deleteSession,
+  deleteAllUserSessions,
+  getUserActiveSessions,
+  revokeUserSessionByPrefix,
+  purgeExpiredSessions,
+  create2faChallenge,
+  verify2faChallenge,
+  enableUser2fa,
+  disableUser2fa,
+  unlockUserAccount,
+  adminResetUser2fa,
   getSystemSummary,
   createPengajuan,
   getPengajuanList,

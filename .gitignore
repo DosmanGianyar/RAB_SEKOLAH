@@ -17,3 +17,7 @@ scratch/
 # Database lokal: JANGAN di-commit kecuali diminta pengguna (mis. untuk demo)
 rab_sekolah.db
 *.db
+
+# Rahasia lokal & kunci enkripsi 2FA
+.auth_secret
+.env

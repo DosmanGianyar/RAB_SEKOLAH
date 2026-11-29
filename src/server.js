@@ -2,9 +2,17 @@ const express = require('express');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
+const crypto = require('node:crypto');
 const QRCode = require('qrcode');
 const multer = require('multer');
 const XLSX = require('xlsx');
+const {
+  verifyPassword,
+  generateTotpSecret,
+  buildOtpAuthUri,
+  generateOpaqueToken,
+  createRateLimiter
+} = require('./security');
 const {
   initDatabase,
   logSystemActivity,
@@ -29,8 +37,19 @@ const {
   changeOwnPassword,
   authenticateUser,
   createSession,
+  getSessionContextByToken,
   getUserBySessionToken,
   deleteSession,
+  deleteAllUserSessions,
+  getUserActiveSessions,
+  revokeUserSessionByPrefix,
+  purgeExpiredSessions,
+  create2faChallenge,
+  verify2faChallenge,
+  enableUser2fa,
+  disableUser2fa,
+  unlockUserAccount,
+  adminResetUser2fa,
   getSystemSummary,
   createPengajuan,
   getPengajuanList,
@@ -58,6 +77,26 @@ const { renderVerifikasiPublik } = require('./views/verifikasi-publik');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+// Header Keamanan Standar Aplikasi Keuangan
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  if (req.path.startsWith('/api/')) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+  }
+  next();
+});
 
 // Ensure upload directories exist
 const uploadDir = path.join(__dirname, '..', 'uploads');
@@ -112,7 +151,6 @@ initDatabase();
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(express.static(path.join(__dirname, '..', 'public')));
-app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads')));
 
 // Helper Parser Cookie Native
 function parseCookies(req) {
@@ -125,20 +163,49 @@ function parseCookies(req) {
     const trimmed = name?.trim();
     if (!trimmed) return;
     const value = rest.join('=').trim();
-    list[trimmed] = decodeURIComponent(value);
+    try {
+      list[trimmed] = decodeURIComponent(value);
+    } catch {
+      list[trimmed] = value;
+    }
   });
   return list;
 }
 
-// Middleware Sesi Pengguna
+function isSecureRequest(req) {
+  return Boolean(req.secure || req.headers['x-forwarded-proto'] === 'https');
+}
+
+function setAuthCookies(req, res, token, csrfToken) {
+  const secureAttr = isSecureRequest(req) ? '; Secure' : '';
+  const maxAge = 12 * 3600; // 12 jam absolut
+  res.setHeader('Set-Cookie', [
+    `session_token=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secureAttr}`,
+    `csrf_token=${csrfToken}; Path=/; SameSite=Strict; Max-Age=${maxAge}${secureAttr}`
+  ]);
+}
+
+function clearAuthCookies(req, res) {
+  const secureAttr = isSecureRequest(req) ? '; Secure' : '';
+  res.setHeader('Set-Cookie', [
+    `session_token=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secureAttr}`,
+    `csrf_token=; Path=/; SameSite=Strict; Max-Age=0${secureAttr}`
+  ]);
+}
+
+// Middleware Sesi Pengguna (Validasi Hash Token, Idle Timeout 30m, & Expiry 12j)
 app.use((req, res, next) => {
   const cookies = parseCookies(req);
   const token = cookies.session_token;
 
   if (token) {
-    const user = getUserBySessionToken(token);
-    if (user) {
-      req.user = user;
+    const ctx = getSessionContextByToken(token);
+    if (ctx) {
+      req.user = ctx.user;
+      req.session = ctx.session;
+      req.rawSessionToken = token;
+    } else {
+      clearAuthCookies(req, res);
     }
   }
 
@@ -169,15 +236,100 @@ function requireAuth(req, res, next) {
   next();
 }
 
+// Proteksi file unggahan agar tidak dapat diakses publik tanpa login
+app.use('/uploads', requireAuth, express.static(path.join(__dirname, '..', 'uploads')));
+
+// Proteksi CSRF (Origin/Referer + Double-Submit X-CSRF-Token)
+const CSRF_EXEMPT_PATHS = new Set(['/api/auth/login', '/api/auth/verify-2fa']);
+function csrfProtection(req, res, next) {
+  if (!req.path.startsWith('/api/')) return next();
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  if (CSRF_EXEMPT_PATHS.has(req.path)) return next();
+  if (req.path === '/api/auth/logout' && !req.session) return next();
+
+  const expectedHost = req.get('host');
+  const origin = req.headers.origin;
+  const referer = req.headers.referer;
+
+  if (origin && origin !== 'null') {
+    try {
+      if (new URL(origin).host !== expectedHost) {
+        return res.status(403).json({ success: false, message: 'Verifikasi asal permintaan (Origin CSRF) ditolak.' });
+      }
+    } catch {
+      return res.status(403).json({ success: false, message: 'Header Origin tidak valid.' });
+    }
+  } else if (referer) {
+    try {
+      if (new URL(referer).host !== expectedHost) {
+        return res.status(403).json({ success: false, message: 'Verifikasi referer permintaan (CSRF) ditolak.' });
+      }
+    } catch {
+      return res.status(403).json({ success: false, message: 'Header Referer tidak valid.' });
+    }
+  }
+
+  if (req.session) {
+    const headerToken = String(req.headers['x-csrf-token'] || '');
+    const expectedToken = String(req.session.csrfToken || '');
+    const a = Buffer.from(headerToken, 'utf8');
+    const b = Buffer.from(expectedToken, 'utf8');
+    if (!headerToken || !expectedToken || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return res.status(403).json({ success: false, message: 'Verifikasi keamanan CSRF gagal. Silakan muat ulang halaman.' });
+    }
+  }
+
+  next();
+}
+app.use(csrfProtection);
+
+// Rate Limiters & Store Setup 2FA Sementara (TTL 10 Menit)
+const loginIpLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, maxAttempts: 10 });
+const twoFaLimiter = createRateLimiter({ windowMs: 5 * 60 * 1000, maxAttempts: 6 });
+const passChangeLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, maxAttempts: 5 });
+const pending2faSetups = new Map();
+
+const clean2faSetupTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [k, val] of pending2faSetups.entries()) {
+    if (val.expiresAt <= now) pending2faSetups.delete(k);
+  }
+}, 5 * 60 * 1000);
+if (clean2faSetupTimer.unref) clean2faSetupTimer.unref();
+
 // --- Autentikasi & Manajemen Sesi ---
 
-// 1. Login Resmi (Email / NIP + Password)
+// 1. Login Resmi (Email / NIP + Password + Lockout + 2FA)
 app.post('/api/auth/login', (req, res) => {
+  const { ip, ua } = getClientMeta(req);
+  const rate = loginIpLimiter.check(ip);
+  if (!rate.allowed) {
+    return res.status(429).json({
+      success: false,
+      message: `Terlalu banyak percobaan login dari jaringan Anda. Silakan tunggu ${rate.retryAfterSec} detik.`
+    });
+  }
+
   try {
-    const { identifier, password } = req.body;
-    const user = authenticateUser(identifier, password);
-    const token = createSession(user.id);
-    const { ip, ua } = getClientMeta(req);
+    const { identifier, password } = req.body || {};
+    const user = authenticateUser(identifier, password, { ip, ua });
+    loginIpLimiter.reset(ip);
+
+    if (user.totp_enabled) {
+      const challengeToken = create2faChallenge(user.id, { ip, ua });
+      return res.json({
+        success: true,
+        requires2fa: true,
+        challengeToken,
+        userHint: { nama_lengkap: user.nama_lengkap, role: user.role },
+        message: 'Masukkan kode OTP 6 digit dari aplikasi Authenticator Anda.'
+      });
+    }
+
+    if (req.rawSessionToken) {
+      deleteSession(req.rawSessionToken);
+    }
+    const { token, csrfToken } = createSession(user.id, { ip, ua });
 
     logSystemActivity({
       user_id: user.id,
@@ -187,14 +339,58 @@ app.post('/api/auth/login', (req, res) => {
       user_agent: ua
     });
 
-    res.setHeader('Set-Cookie', `session_token=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 24 * 3600}`);
+    setAuthCookies(req, res, token, csrfToken);
     res.json({
       success: true,
       user,
       message: `Selamat datang, ${user.nama_lengkap}!`
     });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    loginIpLimiter.recordFailure(ip);
+    const code = err.statusCode || 401;
+    res.status(code).json({ success: false, message: err.message });
+  }
+});
+
+// 1b. Verifikasi Login Langkah 2 (TOTP / Recovery Code)
+app.post('/api/auth/verify-2fa', (req, res) => {
+  const { ip, ua } = getClientMeta(req);
+  const rate = twoFaLimiter.check(ip);
+  if (!rate.allowed) {
+    return res.status(429).json({
+      success: false,
+      message: `Terlalu banyak percobaan verifikasi OTP. Tunggu ${rate.retryAfterSec} detik.`
+    });
+  }
+
+  try {
+    const { challengeToken, code } = req.body || {};
+    const { user, usedRecoveryCode } = verify2faChallenge(challengeToken, code, { ip, ua });
+    twoFaLimiter.reset(ip);
+
+    if (req.rawSessionToken) {
+      deleteSession(req.rawSessionToken);
+    }
+    const { token, csrfToken } = createSession(user.id, { ip, ua });
+
+    logSystemActivity({
+      user_id: user.id,
+      tipe_aksi: 'LOGIN',
+      aktivitas: `LOGIN 2FA BERHASIL: Pengguna "${user.nama_lengkap}" (${user.role}) terverifikasi${usedRecoveryCode ? ' via Kode Pemulihan' : ' via OTP Authenticator'}.`,
+      ip_address: ip,
+      user_agent: ua
+    });
+
+    setAuthCookies(req, res, token, csrfToken);
+    res.json({
+      success: true,
+      user,
+      usedRecoveryCode,
+      message: `Verifikasi 2 langkah berhasil. Selamat datang, ${user.nama_lengkap}!`
+    });
+  } catch (err) {
+    twoFaLimiter.recordFailure(ip);
+    res.status(401).json({ success: false, message: err.message });
   }
 });
 
@@ -214,42 +410,153 @@ app.post('/api/auth/logout', (req, res) => {
       user_agent: ua
     });
   }
-  res.setHeader('Set-Cookie', 'session_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+  clearAuthCookies(req, res);
   res.json({ success: true, message: 'Berhasil keluar dari sistem.' });
 });
 
 // 3. Ambil Data Akun yang Sedang Login
 app.get('/api/auth/active-user', (req, res) => {
-  if (!req.user) {
+  if (!req.user || !req.session) {
     return res.status(401).json({ success: false, user: null, message: 'Belum ada sesi aktif.' });
   }
-  res.json({ success: true, user: req.user });
-});
-
-// 4. Quick Switch User (Khusus Demo / Pengujian Instan)
-app.post('/api/auth/switch-user', (req, res) => {
-  const { userId } = req.body;
-  const user = getUserById(Number(userId));
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User tidak ditemukan' });
+  const cookies = parseCookies(req);
+  if (!cookies.csrf_token && req.rawSessionToken) {
+    setAuthCookies(req, res, req.rawSessionToken, req.session.csrfToken);
   }
-  const token = createSession(user.id);
-  const { ip, ua } = getClientMeta(req);
-  logSystemActivity({
-    user_id: user.id,
-    tipe_aksi: 'LOGIN',
-    aktivitas: `GANTI SESI INSTAN: Beralih ke akun "${user.nama_lengkap}" (${user.role}).`,
-    ip_address: ip,
-    user_agent: ua
+  res.json({
+    success: true,
+    user: req.user,
+    session: {
+      expiresAt: req.session.expiresAt,
+      lastActivityAt: req.session.lastActivityAt,
+      idleTimeoutMinutes: 30
+    }
   });
-  res.setHeader('Set-Cookie', `session_token=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 24 * 3600}`);
-  res.json({ success: true, user, message: `Beralih ke akun ${user.nama_lengkap} (${user.role})` });
 });
 
-// List all users
-app.get('/api/users', (req, res) => {
+// Daftar Pengguna (Khusus Analisis SDM, Kepala Sekolah, & Admin)
+app.get('/api/users', requireAuth, (req, res) => {
+  if (!['ANALISIS_SDM', 'KEPALA_SEKOLAH', 'ADMIN'].includes(req.user.role)) {
+    return res.status(403).json({ success: false, message: 'Akses ditolak: Hanya Pimpinan dan Admin.' });
+  }
   const users = getAllUsers();
   res.json({ success: true, users });
+});
+
+// Manajemen Sesi Aktif Pribadi
+app.get('/api/auth/sessions', requireAuth, (req, res) => {
+  try {
+    const sessions = getUserActiveSessions(req.user.id, req.rawSessionToken);
+    res.json({ success: true, sessions });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/auth/sessions/revoke-others', requireAuth, (req, res) => {
+  try {
+    deleteAllUserSessions(req.user.id, req.rawSessionToken);
+    res.json({ success: true, message: 'Seluruh sesi perangkat lain telah diputus.' });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.delete('/api/auth/sessions/:prefix', requireAuth, (req, res) => {
+  try {
+    const result = revokeUserSessionByPrefix(req.user.id, req.params.prefix);
+    res.json({ success: true, ...result, message: 'Sesi berhasil dicabut.' });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+});
+
+// Setup & Manajemen 2FA (TOTP)
+app.post('/api/auth/2fa/setup', requireAuth, async (req, res) => {
+  try {
+    const { currentPassword } = req.body || {};
+    if (!currentPassword) {
+      return res.status(400).json({ success: false, message: 'Masukkan kata sandi akun Anda saat ini terlebih dahulu.' });
+    }
+    const row = db.prepare('SELECT id, password FROM users WHERE id = ?').get(req.user.id);
+    if (!row || !verifyPassword(currentPassword, row.password || '')) {
+      return res.status(401).json({ success: false, message: 'Kata sandi akun salah.' });
+    }
+
+    const secret = generateTotpSecret();
+    const accountName = req.user.email || req.user.nip || req.user.nama_lengkap;
+    const otpAuthUri = buildOtpAuthUri({ secret, accountName, issuer: 'si-DD SMAN 1 Gianyar' });
+    const qrDataUrl = await QRCode.toDataURL(otpAuthUri, { width: 220, margin: 1 });
+
+    const setupToken = generateOpaqueToken(24);
+    pending2faSetups.set(setupToken, {
+      userId: req.user.id,
+      secret,
+      expiresAt: Date.now() + 10 * 60 * 1000
+    });
+
+    res.json({
+      success: true,
+      setupToken,
+      qrDataUrl,
+      manualKey: secret
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Gagal menyiapkan 2FA: ' + err.message });
+  }
+});
+
+app.post('/api/auth/2fa/enable', requireAuth, (req, res) => {
+  try {
+    const { setupToken, code } = req.body || {};
+    const entry = pending2faSetups.get(setupToken);
+    if (!entry || entry.userId !== req.user.id || entry.expiresAt <= Date.now()) {
+      pending2faSetups.delete(setupToken);
+      return res.status(400).json({ success: false, message: 'Sesi pengaturan 2FA kedaluwarsa. Silakan ulangi pembuatan QR Code.' });
+    }
+
+    const { ip, ua } = getClientMeta(req);
+    const result = enableUser2fa(req.user.id, entry.secret, code, req.rawSessionToken, { ip, ua });
+    pending2faSetups.delete(setupToken);
+
+    res.json({
+      success: true,
+      recoveryCodes: result.recoveryCodes,
+      message: 'Autentikasi 2 Langkah (2FA) berhasil diaktifkan! Simpan 8 kode pemulihan darurat Anda.'
+    });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/auth/2fa/disable', requireAuth, (req, res) => {
+  try {
+    const { password, code } = req.body || {};
+    const { ip, ua } = getClientMeta(req);
+    disableUser2fa(req.user.id, password, code, req.rawSessionToken, { ip, ua });
+    res.json({ success: true, message: 'Autentikasi 2 Langkah (2FA) telah dinonaktifkan.' });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+});
+
+// Buka Kunci Akun & Reset 2FA oleh Pimpinan / Admin
+app.post('/api/users/:id/unlock', requireAuth, (req, res) => {
+  try {
+    const result = unlockUserAccount(Number(req.params.id), req.user);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/users/:id/reset-2fa', requireAuth, (req, res) => {
+  try {
+    const result = adminResetUser2fa(Number(req.params.id), req.user);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
 });
 
 // Statistik Akun (Khusus Analisis SDM & Kepsek & Admin)
@@ -280,8 +587,7 @@ const {
 // Resolusi akses dokumen cetak: token acak (32 hex) boleh tanpa login; ID numerik wajib login
 const LOGIN_REQUIRED_HTML = '<h2 style="font-family:sans-serif; text-align:center; margin-top:50px; color:#e11d48;">Sesi Berakhir: Silakan login terlebih dahulu untuk membuka dokumen.</h2>';
 function resolvePrintProposal(req) {
-  const cookies = parseCookies(req);
-  const user = cookies.session_token ? getUserBySessionToken(cookies.session_token) : null;
+  const user = req.user || null;
   const param = String(req.params.id || '');
   if (/^[a-f0-9]{32}$/i.test(param)) {
     const id = getPengajuanIdByToken(param.toLowerCase());
@@ -378,13 +684,33 @@ app.post('/api/users/:id/reset-password', requireAuth, (req, res) => {
   }
 });
 
-// Ganti Password Pribadi (Bisa dilakukan semua pengguna untuk akunnya sendiri)
+// Ganti Password Pribadi (Bisa dilakukan semua pengguna untuk akunnya sendiri + rotasi sesi)
 app.post('/api/auth/change-password', requireAuth, (req, res) => {
+  const key = `pw:${req.user.id}`;
+  const rate = passChangeLimiter.check(key);
+  if (!rate.allowed) {
+    return res.status(429).json({
+      success: false,
+      message: `Terlalu banyak percobaan ubah kata sandi. Silakan tunggu ${rate.retryAfterSec} detik.`
+    });
+  }
+
   try {
-    const { oldPassword, newPassword } = req.body;
-    const result = changeOwnPassword(req.user.id, oldPassword, newPassword);
+    const { oldPassword, newPassword } = req.body || {};
+    const result = changeOwnPassword(req.user.id, oldPassword, newPassword, req.rawSessionToken);
+    passChangeLimiter.reset(key);
+
+    // Rotasi token sesi aktif saat ini
+    const { ip, ua } = getClientMeta(req);
+    if (req.rawSessionToken) {
+      deleteSession(req.rawSessionToken);
+    }
+    const { token, csrfToken } = createSession(req.user.id, { ip, ua });
+    setAuthCookies(req, res, token, csrfToken);
+
     res.json(result);
   } catch (err) {
+    passChangeLimiter.recordFailure(key);
     res.status(400).json({ success: false, message: err.message });
   }
 });
@@ -408,14 +734,14 @@ app.get('/api/audit-logs', requireAuth, (req, res) => {
   }
 });
 
-// Summary overview stats
-app.get('/api/summary', (req, res) => {
+// Summary overview stats (Wajib Login)
+app.get('/api/summary', requireAuth, (req, res) => {
   const summary = getSystemSummary(req.query.tahun_ajaran);
   res.json({ success: true, summary });
 });
 
-// Pos Anggaran List (Mendukung filter SNP & Tahun Ajaran)
-app.get('/api/pos-anggaran', (req, res) => {
+// Pos Anggaran List (Mendukung filter SNP & Tahun Ajaran, Wajib Login)
+app.get('/api/pos-anggaran', requireAuth, (req, res) => {
   const list = getPosAnggaranList(req.query.snp, req.query.tahun_ajaran);
   res.json({ success: true, data: list });
 });
@@ -529,8 +855,8 @@ app.post('/api/pos-anggaran/import-excel', requireAuth, uploadExcelMem.single('f
   }
 });
 
-// Pos Anggaran Detail
-app.get('/api/pos-anggaran/:id', (req, res) => {
+// Pos Anggaran Detail (Wajib Login)
+app.get('/api/pos-anggaran/:id', requireAuth, (req, res) => {
   const item = getPosAnggaranById(req.params.id);
   if (!item) {
     return res.status(404).json({ success: false, message: 'Pos anggaran tidak ditemukan' });
@@ -1068,8 +1394,8 @@ app.post('/api/pengajuan/:id/bukti-transfer', requireAuth, uploadNota.single('fi
   }
 });
 
-// 2. Endpoint Data QR Code Proposal
-app.get('/api/pengajuan/:id/qr', async (req, res) => {
+// 2. Endpoint Data QR Code Proposal (Wajib Login)
+app.get('/api/pengajuan/:id/qr', requireAuth, async (req, res) => {
   try {
     const proposal = getPengajuanById(Number(req.params.id));
     if (!proposal) {
@@ -1097,8 +1423,7 @@ app.get('/api/pengajuan/:id/qr', async (req, res) => {
 // 1. Render Lembar Cetak / Ekspor PDF Buku Besar RKAS Resmi (A4 Landscape)
 app.get('/cetak/rkas', (req, res) => {
   try {
-    const rkasCookies = parseCookies(req);
-    if (!rkasCookies.session_token || !getUserBySessionToken(rkasCookies.session_token)) {
+    if (!req.user) {
       return res.status(401).send(LOGIN_REQUIRED_HTML);
     }
     const posList = getPosAnggaranList();
@@ -1118,7 +1443,7 @@ app.get('/kop-surat', (req, res) => {
 });
 
 // 2. Ekspor Data Buku Besar RKAS ke Format Excel (.xlsx)
-app.get('/api/export/rkas/excel', (req, res) => {
+app.get('/api/export/rkas/excel', requireAuth, (req, res) => {
   try {
     const list = getPosAnggaranList();
     const summary = getSystemSummary();
@@ -1557,12 +1882,7 @@ app.use((err, req, res, next) => {
   next();
 });
 
-// Fallback index (Kompatibel dengan Express 5)
-app.use((req, res) => {
-  res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
-});
-
-// Start Server
+// Route BKU, Tahun Ajaran, & Backup DB (harus sebelum fallback SPA)
 app.get('/api/bku', requireAuth, (req, res) => {
   try {
     const bku = getBukuKasUmum({
@@ -1628,6 +1948,18 @@ app.get('/api/admin/backup-db', requireAuth, (req, res) => {
     res.status(500).json({ success: false, message: 'Gagal membuat backup database: ' + err.message });
   }
 });
+
+// Fallback 404 untuk /api/* dan SPA index untuk GET halaman lain
+app.use((req, res) => {
+  if (req.path.startsWith('/api/') || req.method !== 'GET') {
+    return res.status(404).json({ success: false, message: 'Endpoint tidak ditemukan.' });
+  }
+  res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
+});
+
+// Bersihkan sesi & challenge 2FA kedaluwarsa tiap 15 menit
+purgeExpiredSessions();
+setInterval(purgeExpiredSessions, 15 * 60 * 1000).unref();
 
 app.listen(PORT, () => {
   console.log(`====================================================`);

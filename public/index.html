@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="/libs/tabler/css/tabler.min.css">
   <link rel="stylesheet" href="/libs/tabler-icons/tabler-icons.min.css">
   <link rel="stylesheet" href="/libs/summernote/summernote-lite.min.css">
-  <link rel="stylesheet" href="/css/style.css?v=3.0.8">
+  <link rel="stylesheet" href="/css/style.css?v=3.0.9">
 </head>
 <body>
 
@@ -74,7 +74,6 @@
               </svg>
             </button>
           </div>
-          <div class="login-field-hint">Kata sandi default bawaan: <code>password123</code></div>
         </div>
 
         <button type="submit" class="btn-login-submit" id="btnLoginSubmit">
@@ -83,10 +82,44 @@
         </button>
       </form>
 
-      <!-- Footer Hak Cipta -->
+      <!-- Form Login Langkah 2: Verifikasi 2FA (OTP / Kode Pemulihan) -->
+      <form id="formLogin2fa" class="login-form" style="display: none;">
+        <div style="background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 10px; padding: 12px 14px; margin-bottom: 14px;">
+          <div style="font-size: 0.78rem; font-weight: 800; color: #065f46; display: flex; align-items: center; gap: 6px;">
+            <i class="ti ti-shield-lock" style="font-size: 1.05rem;"></i> Verifikasi 2 Langkah (2FA)
+          </div>
+          <div style="font-size: 0.8rem; color: #047857; margin-top: 4px;" id="login2faUserHint">
+            Masukkan 6 digit kode OTP dari aplikasi Authenticator Anda.
+          </div>
+        </div>
+
+        <div class="login-field-group">
+          <label for="login2faCode" class="login-field-label">
+            <span id="login2faInputLabel">Kode OTP 6 Digit Authenticator</span>
+            <span class="required">*</span>
+          </label>
+          <input type="text" id="login2faCode" class="login-input otp-input-box" placeholder="000000" maxlength="12" autocomplete="one-time-code" inputmode="numeric" required>
+        </div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; font-size: 0.78rem;">
+          <button type="button" class="btn btn-link btn-sm" id="btnToggleRecoveryMode" onclick="toggleLogin2faRecoveryMode()" style="padding: 0; color: #059669; font-weight: 700; text-decoration: none;">
+            Gunakan Kode Pemulihan Darurat
+          </button>
+          <button type="button" class="btn btn-link btn-sm" onclick="cancel2faLogin()" style="padding: 0; color: #64748b; font-weight: 600; text-decoration: none;">
+            ← Ganti Akun
+          </button>
+        </div>
+
+        <button type="submit" class="btn-login-submit" id="btnVerify2faSubmit">
+          <i class="ti ti-shield-check" style="font-size: 1.15rem; margin-right: 6px;"></i>
+          <span>Verifikasi &amp; Masuk</span>
+        </button>
+      </form>
+
+      <!-- Footer Hak Cipta & Keamanan -->
       <div class="login-footer">
-        <div>Sistem E-RAB Digital SMAN 1 Gianyar • Hak Cipta Terlindungi</div>
-        <div style="font-size: 0.72rem; color: var(--text-light); margin-top: 4px;">Penyimpanan sesi terenkripsi dengan proteksi HTTP-only cookie</div>
+        <div>si-DD SMAN 1 Gianyar • Hak Cipta Terlindungi</div>
+        <div style="font-size: 0.72rem; color: var(--text-light); margin-top: 4px;">Proteksi Scrypt, 2FA TOTP, CSRF &amp; Auto-Lock 30 Menit</div>
       </div>
 
     </div>
@@ -182,13 +215,14 @@
             </div>
           </div>
 
-          <!-- Quick Role Switcher Pill -->
-          <div class="role-switcher-pill" id="btnRoleSwitcher" title="Klik untuk ganti peran (Guru, Bendahara, Kepsek, Analisis SDM)">
+          <!-- Profil & Pusat Keamanan Akun Pill -->
+          <div class="role-switcher-pill" id="btnRoleSwitcher" title="Profil & Keamanan Akun (2FA, Sesi Aktif)">
             <div class="user-avatar" id="userAvatarInitial">G</div>
             <div class="user-info-text">
               <div class="user-name" id="userNameDisplay">Memuat...</div>
               <div class="user-role-badge" id="userRoleDisplay">GURU</div>
             </div>
+            <i class="ti ti-shield-check" id="header2faShield" style="display: none; font-size: 0.95rem; color: #059669;" title="2FA Aktif"></i>
             <i class="ti ti-chevron-down" style="font-size: 0.95rem; color: var(--text-muted); margin-left: 2px;"></i>
           </div>
 
@@ -2325,33 +2359,59 @@
     </div>
   </div>
 
-  <!-- Modal: Role Switcher -->
-  <div class="modal-overlay" id="modalRole">
-    <div class="modal-box">
+  <!-- Modal: Pusat Keamanan & Profil Akun (2FA + Sesi Perangkat) -->
+  <div class="modal-overlay" id="modalKeamananAkun">
+    <div class="modal-box" style="max-width: 600px; width: 95%;">
       <div class="modal-header">
-        <div class="modal-title">Pilih Akun Pengguna</div>
-        <button class="btn btn-secondary btn-icon-only btn-sm" id="btnCloseRoleModal">✕</button>
+        <div class="modal-title" style="display: flex; align-items: center; gap: 8px;">
+          <i class="ti ti-shield-lock" style="color: #059669; font-size: 1.25rem;"></i> Profil &amp; Keamanan Akun
+        </div>
+        <button class="btn btn-secondary btn-icon-only btn-sm" id="btnCloseSecurityModal" onclick="closeSecurityModal()">✕</button>
       </div>
-      <div class="modal-body">
-        <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 14px;">
-          Pilih akun untuk menguji sistem dari sudut pandang Guru Pemohon, Staf Bendahara Keuangan, atau Kepala Sekolah:
-        </p>
-        <div id="roleOptionsList">
-          <!-- Populated via JS -->
+      <div class="modal-body" style="max-height: 78vh; overflow-y: auto;">
+        <!-- Ringkasan Profil -->
+        <div id="secProfileSummary" style="background: #f8fafc; border: 1px solid var(--border-subtle); border-radius: 12px; padding: 14px; margin-bottom: 16px;">
+          <!-- Diisi via JS -->
         </div>
-        <div style="margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: 8px;">
-          <button type="button" class="btn btn-outline-primary btn-sm" onclick="closeRoleModal(); openModalGantiPassword();" style="width: 100%; justify-content: center; gap: 8px;">
-            <i class="ti ti-key"></i> Ganti Kata Sandi Pribadi
-          </button>
-          <button type="button" class="btn btn-secondary btn-sm" id="btnModalLogout" style="width: 100%; color: var(--danger); justify-content: center; gap: 8px;">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
-              <polyline points="16 17 21 12 16 7"></polyline>
-              <line x1="21" y1="12" x2="9" y2="12"></line>
-            </svg>
-            Keluar dari Sistem (Logout)
-          </button>
+
+        <!-- Bagian 2FA TOTP -->
+        <div style="border: 1px solid var(--border-subtle); border-radius: 12px; padding: 14px; margin-bottom: 16px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px;">
+            <div>
+              <div style="font-weight: 800; font-size: 0.92rem; color: var(--text-main);">Autentikasi 2 Langkah (2FA TOTP)</div>
+              <div style="font-size: 0.76rem; color: var(--text-muted);">Gunakan Google Authenticator atau Microsoft Authenticator saat login.</div>
+            </div>
+            <span id="sec2faStatusBadge" class="badge bg-secondary-lt">Nonaktif</span>
+          </div>
+
+          <div id="sec2faControlArea">
+            <!-- Diisi via JS -->
+          </div>
         </div>
+
+        <!-- Bagian Sesi Perangkat Aktif -->
+        <div style="border: 1px solid var(--border-subtle); border-radius: 12px; padding: 14px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+            <div>
+              <div style="font-weight: 800; font-size: 0.92rem; color: var(--text-main);">Sesi Perangkat Aktif</div>
+              <div style="font-size: 0.75rem; color: var(--text-muted);">Otomatis keluar jika tidak aktif 30 menit atau maks. 12 jam.</div>
+            </div>
+            <button type="button" class="btn btn-outline-danger btn-sm" onclick="revokeAllOtherSessions()" style="font-size: 0.75rem;">
+              <i class="ti ti-devices-off"></i> Putus Perangkat Lain
+            </button>
+          </div>
+          <div id="secSessionsList" style="display: flex; flex-direction: column; gap: 8px;">
+            <div style="font-size: 0.8rem; color: var(--text-muted);">Memuat daftar sesi...</div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer" style="display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+        <button type="button" class="btn btn-outline-primary btn-sm" onclick="closeSecurityModal(); openModalGantiPassword();">
+          <i class="ti ti-key"></i> Ganti Kata Sandi
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnModalLogout" style="color: var(--danger);">
+          <i class="ti ti-logout"></i> Keluar dari Sistem
+        </button>
       </div>
     </div>
   </div>
@@ -2692,8 +2752,11 @@
       </div>
       <form id="formGantiPassword" onsubmit="handleGantiPasswordSubmit(event)">
         <div class="modal-body">
+          <div id="forceChangePassNotice" style="display: none; background: #fef3c7; border: 1px solid #fcd34d; color: #92400e; border-radius: 8px; padding: 10px 12px; font-size: 0.78rem; font-weight: 600; margin-bottom: 12px;">
+            <i class="ti ti-alert-triangle"></i> Demi keamanan akun keuangan, Anda wajib mengganti kata sandi bawaan sebelum melanjutkan.
+          </div>
           <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 14px;">
-            Perbarui kata sandi Anda untuk menjaga keamanan dan kerahasiaan akses akun pribadi Anda.
+            Minimal 8 karakter dengan kombinasi huruf besar (A-Z), huruf kecil (a-z), dan angka (0-9).
           </p>
 
           <div class="form-group">
@@ -2707,19 +2770,23 @@
           </div>
 
           <div class="form-group">
-            <label class="form-label">Kata Sandi Baru (Min. 6 Karakter) *</label>
+            <label class="form-label">Kata Sandi Baru (Min. 8 Karakter, Huruf Besar/Kecil &amp; Angka) *</label>
             <div class="password-input-wrap">
-              <input type="password" class="form-input" id="inputPassNew" placeholder="Masukkan kata sandi baru" minlength="6" required>
+              <input type="password" class="form-input" id="inputPassNew" placeholder="Contoh: Dosman#2026" minlength="8" oninput="updatePasswordStrengthUI(this.value)" required>
               <button type="button" class="btn-toggle-password" onclick="togglePasswordInput('inputPassNew')">
                 <i class="ti ti-eye"></i>
               </button>
+            </div>
+            <div class="pw-strength-wrap">
+              <div class="pw-strength-bar"><div id="passwordStrengthMeter" class="pw-strength-fill"></div></div>
+              <div id="passwordStrengthText" class="pw-strength-text"></div>
             </div>
           </div>
 
           <div class="form-group">
             <label class="form-label">Ulangi Kata Sandi Baru *</label>
             <div class="password-input-wrap">
-              <input type="password" class="form-input" id="inputPassConfirm" placeholder="Ketik ulang kata sandi baru" minlength="6" required>
+              <input type="password" class="form-input" id="inputPassConfirm" placeholder="Ketik ulang kata sandi baru" minlength="8" required>
               <button type="button" class="btn-toggle-password" onclick="togglePasswordInput('inputPassConfirm')">
                 <i class="ti ti-eye"></i>
               </button>
@@ -2936,6 +3003,6 @@
   <script src="/libs/chartjs/chart.umd.min.js"></script>
   <script src="/libs/summernote/jquery.min.js"></script>
   <script src="/libs/summernote/summernote-lite.min.js"></script>
-  <script src="/js/app.js?v=3.0.8"></script>
+  <script src="/js/app.js?v=3.0.9"></script>
 </body>
 </html>
