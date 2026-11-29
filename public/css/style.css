@@ -166,7 +166,7 @@ body {
 /* Container */
 .container {
   width: 100%;
-  max-width: 1420px;
+  max-width: 1240px;
   margin: 0 auto;
   padding: 0 16px;
   position: relative;
@@ -7017,5 +7017,24 @@ body > .aksi-dd-menu { z-index: 2147483000; }
   .shortcut-label,
   .shortcut-kbd {
     display: none;
+  }
+}
+
+/* ==========================================================================
+   PROPORTIONAL MAX-WIDTH FOR FORM & EDITOR PAGES (DESKTOP / LAPTOP)
+   ========================================================================== */
+@media (min-width: 1024px) {
+  #viewAjukan .form-card,
+  #viewAjukan #subTabRabHistory {
+    max-width: 960px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+
+  #viewFormLpj .dashboard-header-compact,
+  #viewFormLpj .lpj-editor-container {
+    max-width: 980px;
+    margin-left: auto;
+    margin-right: auto;
   }
 }
