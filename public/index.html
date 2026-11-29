@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="/libs/tabler/css/tabler.min.css">
   <link rel="stylesheet" href="/libs/tabler-icons/tabler-icons.min.css">
   <link rel="stylesheet" href="/libs/summernote/summernote-lite.min.css">
-  <link rel="stylesheet" href="/css/style.css?v=3.0.4">
+  <link rel="stylesheet" href="/css/style.css?v=3.0.5">
 </head>
 <body>
 
@@ -193,8 +193,55 @@
           </button>
         </nav>
 
-        <!-- User Profile Pill & Tombol Logout Resmi -->
-        <div style="display: flex; align-items: center; gap: 8px;">
+        <!-- User Profile Pill, Pintasan, Pengaturan & Tombol Logout -->
+        <div style="display: flex; align-items: center; gap: 6px;">
+          <!-- Tombol Pintasan Cepat (Ctrl+K) -->
+          <button type="button" class="btn-header-shortcut" id="btnCommandPalette" onclick="openCommandPalette()" title="Pintasan Cepat &amp; Pencarian (Ctrl+K)">
+            <i class="ti ti-command" style="font-size: 0.95rem;"></i>
+            <span class="shortcut-label">Pintasan</span>
+            <kbd class="shortcut-kbd">Ctrl+K</kbd>
+          </button>
+
+          <!-- Dropdown Pengaturan Sistem (Khusus Pejabat & Admin) -->
+          <div class="header-dropdown-wrap" id="adminSettingsDropdownWrap" style="display: none;">
+            <button type="button" class="btn-header-settings" id="btnAdminSettingsDropdown" onclick="toggleHeaderDropdown('adminSettingsMenu', event)" title="Pengaturan Sistem, Akun &amp; Backup">
+              <i class="ti ti-settings" style="font-size: 1rem;"></i>
+              <span class="logout-label">Pengaturan</span>
+              <i class="ti ti-chevron-down" style="font-size: 0.8rem;"></i>
+            </button>
+            <div class="header-dropdown-menu" id="adminSettingsMenu">
+              <div class="hdd-section-label">Manajemen Akun</div>
+              <button type="button" class="hdd-item" id="btnTambahAkunGuru" onclick="closeAllHeaderDropdowns(); openModalTambahGuru()">
+                <i class="ti ti-user-plus" style="color:#059669;"></i> + Tambah Akun Guru
+              </button>
+              <button type="button" class="hdd-item" id="btnKelolaAkunGuru" onclick="closeAllHeaderDropdowns(); openModalDaftarGuru()">
+                <i class="ti ti-id-badge-2" style="color:#0284c7;"></i> Kelola &amp; Reset Sandi Guru
+              </button>
+              <div class="hdd-divider"></div>
+              <div class="hdd-section-label">Dokumen &amp; Pejabat</div>
+              <button type="button" class="hdd-item" id="btnKelolaPenandatangan" onclick="closeAllHeaderDropdowns(); openModalPenandatangan()">
+                <i class="ti ti-signature" style="color:#d97706;"></i> Kelola Penandatangan
+              </button>
+              <button type="button" class="hdd-item" id="btnPengaturanSekolah" onclick="closeAllHeaderDropdowns(); openModalPengaturanSekolah()">
+                <i class="ti ti-building" style="color:#475569;"></i> Identitas &amp; Kuitansi
+              </button>
+              <div class="hdd-divider"></div>
+              <div class="hdd-section-label">Tahun Anggaran &amp; Data</div>
+              <button type="button" class="hdd-item" id="btnKelolaTahunAjaran" onclick="closeAllHeaderDropdowns(); openModalTahunAjaran()">
+                <i class="ti ti-calendar-plus" style="color:#2563eb;"></i> Tahun Anggaran &amp; Tutup Buku
+              </button>
+              <button type="button" class="hdd-item" id="btnBackupDb" onclick="closeAllHeaderDropdowns(); downloadAdminBackupDb()">
+                <i class="ti ti-database-export" style="color:#059669;"></i> Backup Database (.db)
+              </button>
+              <button type="button" class="hdd-item" id="btnBukaKotakSampah" onclick="closeAllHeaderDropdowns(); openModalKotakSampah()">
+                <i class="ti ti-archive" style="color:#dc2626;"></i> Arsip Terhapus
+              </button>
+              <button type="button" class="hdd-item" id="btnHeroAuditLog" onclick="closeAllHeaderDropdowns(); switchView('auditlog')">
+                <i class="ti ti-shield-lock" style="color:#7c3aed;"></i> Pantau Log Sistem
+              </button>
+            </div>
+          </div>
+
           <!-- Quick Role Switcher Pill -->
           <div class="role-switcher-pill" id="btnRoleSwitcher" title="Klik untuk ganti peran (Guru, Bendahara, Kepsek, Analisis SDM)">
             <div class="user-avatar" id="userAvatarInitial">G</div>
@@ -266,33 +313,19 @@
             </span>
           </div>
 
-          <!-- Tombol Aksi Kelola Guru (Khusus Analisis SDM & Kepsek) -->
-          <div class="home-hero-actions-sdm" id="containerActionsSdm" style="display: none;">
-            <button type="button" class="btn btn-success btn-sm" id="btnTambahAkunGuru" onclick="openModalTambahGuru()">
-              <i class="ti ti-user-plus"></i> + Tambah Akun Guru
+          <!-- Aksi Cepat Beranda (Bersih, Fokus Tugas Utama) -->
+          <div class="home-hero-primary-actions" style="display:flex; gap:8px; flex-wrap:wrap; margin-top:12px;">
+            <button type="button" class="btn btn-primary btn-sm" onclick="switchView('ajukan')">
+              <i class="ti ti-plus"></i> Ajukan RAB Baru
             </button>
-            <button type="button" class="btn btn-outline-secondary btn-sm" id="btnKelolaAkunGuru" onclick="openModalDaftarGuru()">
-              <i class="ti ti-id-badge-2"></i> Kelola &amp; Reset Sandi Guru
+            <button type="button" class="btn btn-outline-primary btn-sm" onclick="switchView('verifikasi')">
+              <i class="ti ti-checklist"></i> Pantau Usulan &amp; Persetujuan
             </button>
-            <button type="button" class="btn btn-outline-warning btn-sm" id="btnKelolaPenandatangan" onclick="openModalPenandatangan()">
-              <i class="ti ti-signature"></i> Kelola Penandatangan
-            </button>
-            <button type="button" class="btn btn-outline-secondary btn-sm" id="btnPengaturanSekolah" onclick="openModalPengaturanSekolah()">
-              <i class="ti ti-settings"></i> Identitas &amp; Kuitansi
-            </button>
-            <button type="button" class="btn btn-outline-danger btn-sm" id="btnBukaKotakSampah" onclick="openModalKotakSampah()">
-              <i class="ti ti-archive"></i> Arsip Terhapus
-            </button>
-            <button type="button" class="btn btn-outline-primary btn-sm" id="btnHeroAuditLog" onclick="switchView('auditlog')">
-              <i class="ti ti-shield-lock"></i> Pantau Log Sistem
-            </button>
-            <button type="button" class="btn btn-outline-primary btn-sm" id="btnKelolaTahunAjaran" onclick="openModalTahunAjaran()">
-              <i class="ti ti-calendar-plus"></i> Tahun Anggaran
-            </button>
-            <button type="button" class="btn btn-outline-success btn-sm" id="btnBackupDb" onclick="downloadAdminBackupDb()">
-              <i class="ti ti-database-export"></i> Backup DB
+            <button type="button" class="btn btn-outline-secondary btn-sm" onclick="openModalBku()">
+              <i class="ti ti-book"></i> Buku Kas Umum (BKU)
             </button>
           </div>
+          <div id="containerActionsSdm" style="display: none;"></div>
         </div>
         <div class="home-hero-illustration">
           <div class="home-hero-circle">
@@ -317,19 +350,19 @@
 
         <div class="home-stats-grid">
           <!-- Card 1: Total Plafon Anggaran -->
-          <div class="home-stat-card border-indigo">
+          <div class="home-stat-card border-indigo is-clickable" onclick="switchView('dashboard')" title="Klik untuk melihat rincian Pagu RKAS">
             <div class="home-stat-icon-wrap indigo">
               <i class="ti ti-wallet"></i>
             </div>
             <div class="home-stat-body">
               <span class="home-stat-label">Total Plafon RKAS</span>
               <div class="home-stat-value text-indigo" id="homeTotalPagu">Rp 2.380.052.018</div>
-              <div class="home-stat-hint">Alokasi pagu resmi 102 pos kegiatan</div>
+              <div class="home-stat-hint">Alokasi pagu resmi pos kegiatan &rarr;</div>
             </div>
           </div>
 
           <!-- Card 2: Realisasi Anggaran (Terserap) -->
-          <div class="home-stat-card border-amber">
+          <div class="home-stat-card border-amber is-clickable" onclick="switchView('laporan')" title="Klik untuk membuka Laporan Realisasi &amp; BKU">
             <div class="home-stat-icon-wrap amber">
               <i class="ti ti-receipt"></i>
             </div>
@@ -337,29 +370,25 @@
               <span class="home-stat-label">Realisasi Belanja Riil</span>
               <div class="home-stat-value text-amber" id="homeTotalTerserap">Rp 400.000</div>
               <div class="home-stat-hint">
-                <span id="homePersenTerserap">0%</span> dari total plafon sekolah
+                <span id="homePersenTerserap">0%</span> dari total plafon sekolah &rarr;
               </div>
             </div>
           </div>
 
           <!-- Card 3: Pagu Tercadangkan -->
-          <div class="home-stat-card border-cyan">
+          <div class="home-stat-card border-cyan is-clickable" onclick="switchView('verifikasi')" title="Klik untuk melihat antrean usulan &amp; persetujuan">
             <div class="home-stat-icon-wrap cyan">
               <i class="ti ti-clock-hour-4"></i>
             </div>
             <div class="home-stat-body">
               <span class="home-stat-label">Pagu Tercadangkan</span>
               <div class="home-stat-value text-cyan" id="homeTercadangkan">Rp 0</div>
-              <div class="home-stat-hint" id="homeCountPending">Usulan dalam antrean verifikasi</div>
+              <div class="home-stat-hint" id="homeCountPending">Usulan dalam antrean verifikasi &rarr;</div>
             </div>
           </div>
 
           <!-- Card 4: Sisa Pagu Kas Aktif -->
-          <div class="home-stat-card border-emerald">
-            <div class="home-stat-icon-wrap emerald">
-              <i class="ti ti-coin"></i>
-            </div>
-            <div class="home-stat-body">
+          <div class="home-stat-card border-emerald is-clickable" onclick="switchView('ajukan')" title="Klik untuk mengajukan RAB baru">
               <span class="home-stat-label">Sisa Kuota Pagu Aktif</span>
               <div class="home-stat-value text-emerald" id="homeSisaAktif">Rp 2.379.652.018</div>
               <div class="home-stat-hint text-emerald">Tersedia untuk pengajuan kegiatan baru</div>
@@ -585,16 +614,22 @@
             <i class="ti ti-plus" style="font-size: 1rem;"></i>
             Ajukan RAB Baru
           </button>
-          <a href="/api/pos-anggaran/template-excel" class="btn btn-outline-secondary btn-sm" id="btnDownloadTemplatePagu" style="display: none;" title="Unduh template Excel (.xlsx) untuk pengisian Pagu Anggaran">
-            <i class="ti ti-file-download"></i> Template Excel
-          </a>
-          <button type="button" class="btn btn-outline-success btn-sm" id="btnUploadPaguExcel" onclick="openModalImportPaguExcel()" style="display: none;" title="Unggah &amp; impor kas pagu anggaran dari file Excel">
-            <i class="ti ti-file-upload"></i> Upload Pagu Excel
-          </button>
-          <button class="btn btn-secondary btn-sm" id="btnAddPos" style="display: none;">
-            <i class="ti ti-folder-plus" style="font-size: 1rem;"></i>
-            Tambah Pos
-          </button>
+          <div class="header-dropdown-wrap" id="paguManageDropdownWrap" style="display: none;">
+            <button type="button" class="btn btn-outline-secondary btn-sm" onclick="toggleHeaderDropdown('paguManageMenu', event)">
+              <i class="ti ti-dots-vertical"></i> Kelola Pagu <i class="ti ti-chevron-down" style="font-size:0.75rem;"></i>
+            </button>
+            <div class="header-dropdown-menu" id="paguManageMenu">
+              <button type="button" class="hdd-item" id="btnAddPos" style="display: none;">
+                <i class="ti ti-folder-plus" style="color:#059669;"></i> + Tambah Pos Manual
+              </button>
+              <a href="/api/pos-anggaran/template-excel" class="hdd-item" id="btnDownloadTemplatePagu" style="display: none;">
+                <i class="ti ti-file-download" style="color:#0284c7;"></i> Unduh Template Excel (.xlsx)
+              </a>
+              <button type="button" class="hdd-item" id="btnUploadPaguExcel" onclick="closeAllHeaderDropdowns(); openModalImportPaguExcel()" style="display: none;">
+                <i class="ti ti-file-upload" style="color:#059669;"></i> Upload Pagu dari Excel
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -2950,6 +2985,20 @@
     </div>
   </div>
 
+  <!-- Modal 9: Command Palette / Pintasan Cepat (Ctrl + K) -->
+  <div class="modal-overlay" id="modalCommandPalette" onclick="if (event.target === this) closeCommandPalette()">
+    <div class="modal-box command-palette-box">
+      <div class="command-search-header">
+        <i class="ti ti-search" style="font-size: 1.15rem; color: #059669;"></i>
+        <input type="text" id="inputCommandPaletteSearch" placeholder="Ketik perintah atau nama Pos RKAS... (Esc untuk tutup)" autocomplete="off" oninput="renderCommandPaletteResults(this.value)" onkeydown="handleCommandPaletteKeydown(event)">
+        <kbd class="shortcut-kbd">ESC</kbd>
+      </div>
+      <div class="command-results-body" id="commandPaletteResults">
+        <!-- Diisi via JS -->
+      </div>
+    </div>
+  </div>
+
   </div> <!-- /#appAuthenticatedShell -->
 
   <!-- Tabler Core JS, SweetAlert2, Chart.js, jQuery & Summernote -->
@@ -2958,6 +3007,6 @@
   <script src="/libs/chartjs/chart.umd.min.js"></script>
   <script src="/libs/summernote/jquery.min.js"></script>
   <script src="/libs/summernote/summernote-lite.min.js"></script>
-  <script src="/js/app.js?v=3.0.4"></script>
+  <script src="/js/app.js?v=3.0.5"></script>
 </body>
 </html>

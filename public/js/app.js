@@ -856,10 +856,15 @@ function updateRolePermissionsUI(user) {
     btnSyncRkas.style.display = canManagePagu ? 'inline-flex' : 'none';
   }
   const canImportPagu = user && ['ANALISIS_SDM', 'KEPALA_SEKOLAH', 'BENDAHARA', 'ADMIN'].includes(user.role);
+  const paguWrap = document.getElementById('paguManageDropdownWrap');
+  if (paguWrap) paguWrap.style.display = canImportPagu ? 'inline-block' : 'none';
   const btnTmplPagu = document.getElementById('btnDownloadTemplatePagu');
-  if (btnTmplPagu) btnTmplPagu.style.display = canImportPagu ? 'inline-flex' : 'none';
+  if (btnTmplPagu) btnTmplPagu.style.display = canImportPagu ? 'flex' : 'none';
   const btnUpPagu = document.getElementById('btnUploadPaguExcel');
-  if (btnUpPagu) btnUpPagu.style.display = canImportPagu ? 'inline-flex' : 'none';
+  if (btnUpPagu) btnUpPagu.style.display = canImportPagu ? 'flex' : 'none';
+
+  const adminDropWrap = document.getElementById('adminSettingsDropdownWrap');
+  if (adminDropWrap) adminDropWrap.style.display = canImportPagu ? 'inline-block' : 'none';
 
   // Hak Akses Manajemen Akun Guru & Kontrol Sandi (Khusus Analisis SDM & Kepsek & Admin)
   const canManageGuru = user && ['ANALISIS_SDM', 'KEPALA_SEKOLAH', 'ADMIN'].includes(user.role);
@@ -7866,3 +7871,181 @@ async function submitImportPaguExcel(event) {
   }
 }
 window.submitImportPaguExcel = submitImportPaguExcel;
+
+// ==========================================================================
+// HEADER DROPDOWNS & COMMAND PALETTE (CTRL+K)
+// ==========================================================================
+function closeAllHeaderDropdowns() {
+  document.querySelectorAll('.header-dropdown-menu.is-open').forEach(m => m.classList.remove('is-open'));
+}
+window.closeAllHeaderDropdowns = closeAllHeaderDropdowns;
+
+function toggleHeaderDropdown(menuId, event) {
+  if (event) event.stopPropagation();
+  const menu = document.getElementById(menuId);
+  if (!menu) return;
+  const wasOpen = menu.classList.contains('is-open');
+  closeAllHeaderDropdowns();
+  if (!wasOpen) menu.classList.add('is-open');
+}
+window.toggleHeaderDropdown = toggleHeaderDropdown;
+
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.header-dropdown-wrap')) {
+    closeAllHeaderDropdowns();
+  }
+});
+
+let cmdActiveIdx = -1;
+
+function getCommandPaletteActions() {
+  const isOfficial = currentUser && ['ANALISIS_SDM', 'KEPALA_SEKOLAH', 'BENDAHARA', 'ADMIN'].includes(currentUser.role);
+  const canAdmin = currentUser && ['ANALISIS_SDM', 'KEPALA_SEKOLAH', 'ADMIN'].includes(currentUser.role);
+  const actions = [
+    { group: 'Navigasi Cepat', icon: 'ti-home', label: 'Beranda & Ringkasan Eksekutif', hint: 'Halaman Utama', run: () => switchView('home') },
+    { group: 'Navigasi Cepat', icon: 'ti-chart-pie', label: 'Tabel Plafon Anggaran & RKAS', hint: '102 Pos', run: () => switchView('dashboard') },
+    { group: 'Navigasi Cepat', icon: 'ti-plus', label: 'Ajukan Usulan RAB Baru', hint: 'Form Pengajuan', run: () => switchView('ajukan') },
+    { group: 'Navigasi Cepat', icon: 'ti-checklist', label: 'Pantau Usulan & Persetujuan', hint: 'Antrean', run: () => switchView('verifikasi') },
+    { group: 'Navigasi Cepat', icon: 'ti-file-analytics', label: 'Laporan Realisasi & LPJ', hint: 'Rekap LPJ', run: () => switchView('laporan') },
+    { group: 'Keuangan & Cetak', icon: 'ti-book', label: 'Buka Buku Kas Umum (BKU)', hint: 'Mutasi & Saldo', run: () => openModalBku() },
+    { group: 'Keuangan & Cetak', icon: 'ti-printer', label: 'Cetak Rekap Pagu RKAS (A4)', hint: 'PDF / Print', run: () => window.open('/cetak-rkas', '_blank') }
+  ];
+  if (isOfficial) {
+    actions.push(
+      { group: 'Administrasi', icon: 'ti-building', label: 'Identitas Sekolah & Format Kuitansi', hint: 'Pengaturan', run: () => openModalPengaturanSekolah() },
+      { group: 'Administrasi', icon: 'ti-file-upload', label: 'Upload Pagu dari Excel', hint: 'Impor RKAS', run: () => openModalImportPaguExcel() },
+      { group: 'Administrasi', icon: 'ti-database-export', label: 'Unduh Backup Database (.db)', hint: 'Snapshot SQLite', run: () => downloadAdminBackupDb() }
+    );
+  }
+  if (canAdmin) {
+    actions.push(
+      { group: 'Administrasi', icon: 'ti-signature', label: 'Kelola Pejabat Penandatangan', hint: 'Kepsek, Waka, Bendahara', run: () => openModalPenandatangan() },
+      { group: 'Administrasi', icon: 'ti-users', label: 'Kelola & Reset Sandi Guru', hint: 'Akun', run: () => openModalDaftarGuru() },
+      { group: 'Administrasi', icon: 'ti-calendar-plus', label: 'Tahun Anggaran & Tutup Buku', hint: 'Multi-Tahun', run: () => openModalTahunAjaran() },
+      { group: 'Administrasi', icon: 'ti-shield-lock', label: 'Pantau Log Aktivitas Sistem', hint: 'Audit Trail', run: () => switchView('auditlog') }
+    );
+  }
+  return actions;
+}
+
+function openCommandPalette() {
+  const modal = document.getElementById('modalCommandPalette');
+  const inp = document.getElementById('inputCommandPaletteSearch');
+  if (!modal) return;
+  modal.classList.add('active');
+  if (inp) {
+    inp.value = '';
+    setTimeout(() => inp.focus(), 40);
+  }
+  renderCommandPaletteResults('');
+}
+window.openCommandPalette = openCommandPalette;
+
+function closeCommandPalette() {
+  const modal = document.getElementById('modalCommandPalette');
+  if (modal) modal.classList.remove('active');
+}
+window.closeCommandPalette = closeCommandPalette;
+
+let currentCmdMatches = [];
+
+function renderCommandPaletteResults(query = '') {
+  const body = document.getElementById('commandPaletteResults');
+  if (!body) return;
+  const kw = (query || '').trim().toLowerCase();
+  const actions = getCommandPaletteActions();
+
+  const matchedActions = kw
+    ? actions.filter(a => a.label.toLowerCase().includes(kw) || a.group.toLowerCase().includes(kw) || a.hint.toLowerCase().includes(kw))
+    : actions;
+
+  const matchedPos = (kw && Array.isArray(currentPosList))
+    ? currentPosList.filter(p => (p.nama_pos || '').toLowerCase().includes(kw) || (p.kode_rekening || '').toLowerCase().includes(kw)).slice(0, 6)
+    : [];
+
+  currentCmdMatches = [];
+  let html = '';
+
+  if (matchedActions.length > 0) {
+    html += `<div class="cmd-group-title">Pintasan &amp; Menu</div>`;
+    matchedActions.forEach(a => {
+      const idx = currentCmdMatches.length;
+      currentCmdMatches.push(a.run);
+      html += `
+        <button type="button" class="cmd-item" data-cmd-idx="${idx}" onclick="executeCommandPaletteItem(${idx})">
+          <span class="cmd-item-left"><i class="ti ${a.icon}"></i> ${escapeHtml(a.label)}</span>
+          <span class="cmd-item-hint">${escapeHtml(a.hint)}</span>
+        </button>
+      `;
+    });
+  }
+
+  if (matchedPos.length > 0) {
+    html += `<div class="cmd-group-title">Ajukan Langsung Pos RKAS</div>`;
+    matchedPos.forEach(pos => {
+      const idx = currentCmdMatches.length;
+      currentCmdMatches.push(() => ajukanPosSpesifik(pos.id));
+      html += `
+        <button type="button" class="cmd-item" data-cmd-idx="${idx}" onclick="executeCommandPaletteItem(${idx})">
+          <span class="cmd-item-left"><i class="ti ti-wallet"></i> ${escapeHtml(pos.nama_pos)}</span>
+          <span class="cmd-item-hint">Sisa: ${formatRupiah(pos.sisa_pagu)}</span>
+        </button>
+      `;
+    });
+  }
+
+  if (!html) {
+    html = `<div style="padding:24px; text-align:center; color:#64748b; font-size:0.86rem;">Tidak ada pintasan atau pos RKAS yang cocok.</div>`;
+  }
+  cmdActiveIdx = currentCmdMatches.length > 0 ? 0 : -1;
+  body.innerHTML = html;
+  if (cmdActiveIdx === 0) {
+    const first = body.querySelector('.cmd-item');
+    if (first) first.classList.add('is-active');
+  }
+}
+window.renderCommandPaletteResults = renderCommandPaletteResults;
+
+function executeCommandPaletteItem(idx) {
+  const fn = currentCmdMatches[idx];
+  closeCommandPalette();
+  if (typeof fn === 'function') fn();
+}
+window.executeCommandPaletteItem = executeCommandPaletteItem;
+
+function handleCommandPaletteKeydown(e) {
+  const body = document.getElementById('commandPaletteResults');
+  if (!body) return;
+  const items = Array.from(body.querySelectorAll('.cmd-item'));
+  if (e.key === 'Escape') {
+    closeCommandPalette();
+    return;
+  }
+  if (items.length === 0) return;
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    cmdActiveIdx = (cmdActiveIdx + 1) % items.length;
+    items.forEach((el, i) => el.classList.toggle('is-active', i === cmdActiveIdx));
+    items[cmdActiveIdx].scrollIntoView({ block: 'nearest' });
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    cmdActiveIdx = cmdActiveIdx <= 0 ? items.length - 1 : cmdActiveIdx - 1;
+    items.forEach((el, i) => el.classList.toggle('is-active', i === cmdActiveIdx));
+    items[cmdActiveIdx].scrollIntoView({ block: 'nearest' });
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    const targetIdx = cmdActiveIdx >= 0 ? cmdActiveIdx : 0;
+    executeCommandPaletteItem(targetIdx);
+  }
+}
+window.handleCommandPaletteKeydown = handleCommandPaletteKeydown;
+
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    const shell = document.getElementById('appAuthenticatedShell');
+    if (shell && shell.style.display !== 'none') {
+      e.preventDefault();
+      openCommandPalette();
+    }
+  }
+});
