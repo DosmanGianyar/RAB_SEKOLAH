@@ -789,14 +789,17 @@ function switchView(viewName) {
   // Sembunyikan semua tampilan
   document.querySelectorAll('.app-view').forEach(el => el.classList.remove('active'));
 
-  // Update status tab desktop
+  // Update status tab desktop & logo brand
   document.querySelectorAll('.desktop-tab-btn').forEach(btn => btn.classList.remove('active'));
+  const brandLogoEl = document.getElementById('brandLogo');
+  if (brandLogoEl) brandLogoEl.classList.remove('active');
   // Update status navbar mobile
   document.querySelectorAll('.mobile-nav-bar .nav-item').forEach(btn => btn.classList.remove('active'));
 
   if (viewName === 'home') {
     const vHome = document.getElementById('viewHome');
     if (vHome) vHome.classList.add('active');
+    if (brandLogoEl) brandLogoEl.classList.add('active');
     const navIndex = document.getElementById('navIndexHome');
     if (navIndex) navIndex.classList.add('active');
     loadSummaryStats();
